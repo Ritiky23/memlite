@@ -373,6 +373,11 @@ export class MemoryDatabase {
         return this.data.sessionProjects ? this.data.sessionProjects[conversationId] : undefined;
     }
 
+    public getSessionTitle(conversationId?: string): string | undefined {
+        if (!conversationId) return undefined;
+        return this.data.sessionTitles ? this.data.sessionTitles[conversationId] : undefined;
+    }
+
     public correctProject(node: MemoryNode): string {
         // IMPORTANT: Do NOT read from sessionProjects cache here — caller decides that.
         // This function ONLY uses file paths and text signatures for detection.

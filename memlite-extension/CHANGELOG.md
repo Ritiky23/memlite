@@ -2,6 +2,20 @@
 
 All notable changes to the **MemLite** extension are documented in this file.
 
+## [2.2.1] - 2026-11-09
+
+### 🎯 High-Precision In-Source & Tiered Symbol Provenance
+- **In-Source Ground Truth Extractor**: Automatically inspects JSDocs and leading comments directly attached to or inside the symbol's scope to display the developer/agent's declared purpose (e.g. `// Unified master storage in ~/.memlite so ALL windows share DB`) directly in CodeLens and Hover. Zero regex guessing, 100% deterministic ground truth.
+- **Strict Data Pollution Shield**:
+  - Filtered out terminal execution commands (`Executed Command`, `node -e`, etc.) and markdown diff code blocks from memory reasoning text.
+  - Separated raw CLI commands from technical answers at ingestion time in `watcher.ts`.
+- **Rambling Prompt Filtering**: Detected and replaced conversational user questions/stories with clean deterministic symbol modification labels (e.g. `• Updated logic in activate (+38 lines, -0 lines)`), preserving tool summaries where available.
+- **Clean Tiered Hover Architecture**: Restructured the Hover tooltip into unambiguous, verifiable tiers:
+  1. `📌 Declared Purpose (Source)`
+  2. `🔒 Active Safeguards & Invariants`
+  3. `🛠️ Code Evolution (Timeline & Diffs)`
+  4. `💡 Past Decisions & Sessions (Cleaned of CLI spam)`
+
 ## [2.2.0] - 2026-10-18
 
 ### 🚀 Major Release: Multi-IDE Support (Cursor + Antigravity), In-Editor CodeLens, & Guardian Invariants

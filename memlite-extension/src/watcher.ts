@@ -322,8 +322,8 @@ export class TranscriptWatcher {
 
                 const mainAnswer = turn.textResponses.join('\n\n').trim();
                 let fullAnswer = mainAnswer;
-                if (toolInfo.summary) {
-                    fullAnswer = fullAnswer ? `${fullAnswer}${toolInfo.summary}` : toolInfo.summary.trim();
+                if (!fullAnswer && toolInfo.summary) {
+                    fullAnswer = toolInfo.summary.trim();
                 }
 
                 if (fullAnswer.trim().length === 0) {
@@ -564,13 +564,14 @@ export class TranscriptWatcher {
                     const fileHash = this.computeHash(code);
                     actionSymbols.forEach(s => allSymbols.add(s));
 
+                    const actionIntent = this.determineActionIntent(tc, currentQuestion, relFile, 'created', actionSymbols);
                     this.db.recordFileAction({
                         id: `${stepIndex}_${actionIdx}_${this.computeHash(relFile)}`,
                         stepIndex,
                         filePath: relFile,
                         action: 'created',
                         fileHashAfter: fileHash,
-                        intent: currentQuestion,
+                        intent: actionIntent,
                         diffSummary,
                         symbols: actionSymbols,
                         linesAdded: added,
@@ -604,13 +605,14 @@ export class TranscriptWatcher {
                     const fileHash = this.computeHash(rep);
                     actionSymbols.forEach(s => allSymbols.add(s));
 
+                    const actionIntent = this.determineActionIntent(tc, currentQuestion, relFile, 'modified', actionSymbols);
                     this.db.recordFileAction({
                         id: `${stepIndex}_${actionIdx}_${this.computeHash(relFile)}`,
                         stepIndex,
                         filePath: relFile,
                         action: 'modified',
                         fileHashAfter: fileHash,
-                        intent: currentQuestion,
+                        intent: actionIntent,
                         diffSummary,
                         symbols: actionSymbols,
                         linesAdded: added,
@@ -656,13 +658,14 @@ export class TranscriptWatcher {
                         });
                     }
                     const fileHash = this.computeHash(combinedRep);
+                    const actionIntent = this.determineActionIntent(tc, currentQuestion, relFile, 'modified', chunkSymbols);
                     this.db.recordFileAction({
                         id: `${stepIndex}_${actionIdx}_${this.computeHash(relFile)}`,
                         stepIndex,
                         filePath: relFile,
                         action: 'modified',
                         fileHashAfter: fileHash,
-                        intent: currentQuestion,
+                        intent: actionIntent,
                         diffSummary: `Multi-line edit across ${args.ReplacementChunks?.length || 1} chunks`,
                         symbols: chunkSymbols,
                         linesAdded: totalAdded,
@@ -678,7 +681,9 @@ export class TranscriptWatcher {
             } else if (name === 'run_command' || name === 'execute_command' || name === 'run_shell_command' || name === 'Shell') {
                 hasActions = true;
                 const cmd = this.cleanArg(args.CommandLine || args.command || '');
-                summary += `\n\n💻 **Executed Command:** \`${cmd}\``;
+                const firstLine = cmd.split('\n')[0].trim();
+                const shortCmd = firstLine.length > 80 ? firstLine.substring(0, 77) + '...' : firstLine;
+                summary += `\n\n> 💻 Executed: \`${shortCmd}\``;
             }
         });
 
@@ -687,6 +692,25 @@ export class TranscriptWatcher {
             filesTouched: Array.from(filesTouchedSet),
             symbols: Array.from(allSymbols)
         };
+    }
+
+    private determineActionIntent(tc: any, currentQuestion: string, relFile: string, action: 'created' | 'modified', symbols: string[]): string {
+        const args = tc.args || tc.input || tc.parameters || {};
+        const explicitSummary = tc.toolSummary || args.toolSummary || tc.summary || args.summary || args.description || args.reason;
+        if (explicitSummary && typeof explicitSummary === 'string' && explicitSummary.trim().length > 3) {
+            return explicitSummary.trim();
+        }
+
+        const cleanQ = (currentQuestion || '').replace(/^[-*#\s]+/, '').trim();
+        const isConversationalStory = /^(?:in\s+\w+|when\s+i|i\s+(?:asked|noticed|saw|tried|opened|think|dont|do not|have|want)|why\s+|how\s+|can\s+you|could\s+you|what\s+|where\s+|is\s+there)\b/i.test(cleanQ);
+        const isFiller = /^(?:continue|contnue|yes|no|ok|proceed|next|go ahead|do it|fix it|run|please|thanks?)\b/i.test(cleanQ) || cleanQ.length < 10;
+
+        if (!isFiller && !isConversationalStory && cleanQ.length <= 80 && !cleanQ.includes('\n')) {
+            return cleanQ;
+        }
+
+        const symDesc = symbols.length > 0 ? symbols.slice(0, 3).join(', ') : path.basename(relFile);
+        return action === 'created' ? `Defined ${symDesc}` : `Updated ${symDesc}`;
     }
 
     private checkAndTriggerGuardianAlert(filePath: string, symbols: string[]) {

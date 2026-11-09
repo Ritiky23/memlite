@@ -2,6 +2,115 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { MemoryDatabase, MemoryNode, FileActionItem, InvariantItem } from './database';
 
+export function extractInSourcePurpose(document: vscode.TextDocument, lineIdx: number): string | null {
+    if (lineIdx < 0 || lineIdx >= document.lineCount) return null;
+    const isPython = document.fileName.endsWith('.py');
+
+    // Python-specific docstring support (first expression inside def/class)
+    if (isPython && lineIdx < document.lineCount - 1) {
+        const nextLine = document.lineAt(lineIdx + 1).text.trim();
+        if (nextLine.startsWith('"""') || nextLine.startsWith("'''")) {
+            const quote = nextLine.startsWith('"""') ? '"""' : "'''";
+            if (nextLine.endsWith(quote) && nextLine.length > 6) {
+                return nextLine.slice(3, -3).trim();
+            }
+            const docLines: string[] = [nextLine.slice(3).trim()];
+            for (let i = lineIdx + 2; i < Math.min(document.lineCount, lineIdx + 15); i++) {
+                const l = document.lineAt(i).text.trim();
+                if (l.endsWith(quote)) {
+                    docLines.push(l.slice(0, -3).trim());
+                    break;
+                }
+                docLines.push(l);
+            }
+            const combined = docLines.filter(Boolean).join(' ');
+            return combined.length > 180 ? combined.substring(0, 177) + '...' : combined;
+        }
+    }
+
+    // Standard leading comment inspection (JS, TS, JSX, TSX, Java, Go, Rust, C, etc.)
+    // Inspect ONLY immediately preceding contiguous lines (at most 1 empty line before declaration)
+    const commentLines: string[] = [];
+    let inBlockComment = false;
+    let allowedBlankLines = 1;
+
+    for (let i = lineIdx - 1; i >= Math.max(0, lineIdx - 15); i--) {
+        const rawLine = document.lineAt(i).text.trim();
+
+        if (!rawLine) {
+            if (commentLines.length > 0) {
+                // Empty line above an already identified comment block: stop reading further up
+                break;
+            }
+            if (--allowedBlankLines < 0) {
+                // More than 1 blank line before any comment: stop
+                break;
+            }
+            continue;
+        }
+
+        if (rawLine.endsWith('*/')) {
+            inBlockComment = true;
+            const content = rawLine.replace(/\*\/$/, '').replace(/^\/\*+\s*/, '').trim();
+            if (content && !isJSDocTag(content) && !isTrivialComment(content)) {
+                commentLines.unshift(content);
+            }
+            if (rawLine.startsWith('/*')) {
+                inBlockComment = false;
+                break;
+            }
+        } else if (inBlockComment) {
+            const content = rawLine.replace(/^\*+\s*/, '').replace(/^\/\*+\s*/, '').trim();
+            if (content && !isJSDocTag(content) && !isTrivialComment(content)) {
+                commentLines.unshift(content);
+            }
+            if (rawLine.startsWith('/*')) {
+                inBlockComment = false;
+                break;
+            }
+        } else if (rawLine.startsWith('//') || rawLine.startsWith('#')) {
+            const content = rawLine.replace(/^(?:\/\/|#)\s*/, '').trim();
+            if (!isTrivialComment(content) && !isJSDocTag(content)) {
+                commentLines.unshift(content);
+            }
+        } else {
+            // Encountered non-comment code line before declaration (e.g. `};` or `const x = 1;`): stop immediately!
+            break;
+        }
+    }
+
+    if (commentLines.length > 0) {
+        const combined = commentLines.join(' ').trim();
+        if (combined.length >= 8) {
+            return combined.length > 180 ? combined.substring(0, 177) + '...' : combined;
+        }
+    }
+
+    return null;
+}
+
+function isJSDocTag(line: string): boolean {
+    return /^@(param|returns?|typedef|property|type|template|throws|see|example|author|version|since|deprecated|extends|implements)\b/i.test(line);
+}
+
+function isTrivialComment(comment: string): boolean {
+    const lower = comment.toLowerCase();
+    if (lower.startsWith('eslint-') || lower.startsWith('@ts-') || lower.startsWith('prettier-') || 
+        lower.startsWith('todo') || lower.startsWith('fixme') || lower.startsWith('pragma') ||
+        lower.startsWith('istanbul') || lower.startsWith('c8') || lower.startsWith('noinspection')) {
+        return true;
+    }
+    // Exclude commented-out code
+    if (/^(?:const|let|var|import|export|return|if|for|while|switch|function)\b/.test(lower) && /;|\{|\}/.test(lower)) {
+        return true;
+    }
+    // Exclude divider lines
+    if (/^[-=*#_/]{3,}$/.test(comment)) {
+        return true;
+    }
+    return comment.length < 5;
+}
+
 export class MemLiteCodeLensProvider implements vscode.CodeLensProvider {
     private db: MemoryDatabase;
     private onDidChangeCodeLensesEmitter: vscode.EventEmitter<void> = new vscode.EventEmitter<void>();
@@ -54,19 +163,32 @@ export class MemLiteCodeLensProvider implements vscode.CodeLensProvider {
                 // Exact symbol match only: do NOT attach other functions' rules here
                 const invariants = this.db.getInvariantsForFileOrSymbol(relFile, [symbol], true);
 
-                const hasHistory = memories.length > 0 || fileActions.length > 0 || invariants.length > 0;
-                if (!hasHistory) continue;
+                // CodeLens should ONLY appear if MemLite has tracked history or active safeguards
+                const hasMemLiteData = invariants.length > 0 || fileActions.length > 0 || memories.length > 0;
+                if (!hasMemLiteData) continue;
 
+                const inSourcePurpose = extractInSourcePurpose(document, lineIdx);
                 const range = new vscode.Range(lineIdx, match.index, lineIdx, match.index + match[0].length);
 
                 let title = `🧠 MemLite: Why this exists`;
                 if (invariants.length > 0) {
                     title = `🔒 MemLite: Invariant Protected (${invariants.length} rule${invariants.length > 1 ? 's' : ''})`;
-                } else if (memories.length > 0) {
-                    const count = memories.length;
-                    title = `🧠 MemLite: Why this exists (${count} past decision${count > 1 ? 's' : ''})`;
+                } else if (inSourcePurpose) {
+                    const shortPurpose = inSourcePurpose.length > 55 ? inSourcePurpose.substring(0, 52) + '...' : inSourcePurpose;
+                    title = `🧠 MemLite: ${shortPurpose}`;
                 } else if (fileActions.length > 0) {
-                    title = `🧠 MemLite: Origin tracked (${fileActions.length} change${fileActions.length > 1 ? 's' : ''})`;
+                    const latestAction = fileActions[fileActions.length - 1];
+                    const cleanTitle = this.extractCleanActionTitle(latestAction, symbol);
+                    title = cleanTitle ? `🧠 MemLite: ${cleanTitle}` : `🧠 MemLite: Origin tracked (${fileActions.length} change${fileActions.length > 1 ? 's' : ''})`;
+                } else if (memories.length > 0) {
+                    const sessionTitle = this.db.getSessionTitle(memories[0].conversationId);
+                    if (sessionTitle && sessionTitle.trim().length > 3) {
+                        const shortSession = sessionTitle.length > 40 ? sessionTitle.substring(0, 37) + '...' : sessionTitle;
+                        title = `🧠 MemLite: Session: ${shortSession}`;
+                    } else {
+                        const count = memories.length;
+                        title = `🧠 MemLite: Why this exists (${count} past decision${count > 1 ? 's' : ''})`;
+                    }
                 }
 
                 const lens = new vscode.CodeLens(range, {
@@ -80,6 +202,26 @@ export class MemLiteCodeLensProvider implements vscode.CodeLensProvider {
         }
 
         return lenses;
+    }
+
+    private extractCleanActionTitle(fa: FileActionItem, symbol: string): string | null {
+        const intent = (fa.intent || '').trim();
+        const isConversationalStory = /^(?:in\s+\w+|when\s+i|i\s+(?:asked|noticed|saw|tried|opened|think|dont|do not|have|want)|why\s+|how\s+|can\s+you|could\s+you|what\s+|where\s+|is\s+there)\b/i.test(intent);
+        const isFiller = /^(?:continue|contnue|yes|no|ok|proceed|next|go ahead|do it|fix it|run|please|thanks?)\b/i.test(intent) || intent.length < 10;
+
+        if (!isFiller && !isConversationalStory && intent.length >= 10 && intent.length <= 60 && !intent.includes('\n')) {
+            return intent;
+        }
+
+        const actionVerb = fa.action === 'created' ? 'Created' : 'Updated';
+        let diffCount = '';
+        if (fa.diffSummary) {
+            const m = fa.diffSummary.match(/([+-]\d+\s+lines?(?:,\s*[+-]\d+\s+lines?)?)/i);
+            if (m) diffCount = ` (${m[1]})`;
+        } else if (fa.linesAdded || fa.linesRemoved) {
+            diffCount = ` (+${fa.linesAdded || 0}, -${fa.linesRemoved || 0})`;
+        }
+        return `${actionVerb} \`${symbol}\`${diffCount}`;
     }
 
     private getCleanRelPath(filePath: string): string {
@@ -115,9 +257,13 @@ export class MemLiteHoverProvider implements vscode.HoverProvider {
         const fileActions = this.db.getFileActionsForSymbol(word);
         const invariants = this.db.getInvariantsForFileOrSymbol(relFile, [word], true);
 
-        if (memories.length === 0 && fileActions.length === 0 && invariants.length === 0) {
+        // Only show Hover popup if MemLite actually tracks this symbol
+        const hasMemLiteData = invariants.length > 0 || fileActions.length > 0 || memories.length > 0;
+        if (!hasMemLiteData) {
             return null;
         }
+
+        const inSourcePurpose = extractInSourcePurpose(document, position.line);
 
         const md = new vscode.MarkdownString();
         md.isTrusted = true;
@@ -125,28 +271,21 @@ export class MemLiteHoverProvider implements vscode.HoverProvider {
 
         md.appendMarkdown(`### 🧠 MemLite: \`${word}\`\n\n`);
 
+        // Tier 1: In-source declared purpose (Ground Truth, only if genuinely present above declaration)
+        if (inSourcePurpose) {
+            md.appendMarkdown(`#### 📌 Declared Purpose (Source):\n> ${inSourcePurpose}\n\n`);
+        }
+
+        // Tier 2: Invariants & Safeguards
         if (invariants.length > 0) {
             md.appendMarkdown(`#### 🔒 Active Safeguards & Invariants:\n`);
             invariants.forEach(inv => {
                 md.appendMarkdown(`- **[${inv.ruleType}]** "${inv.content}"\n`);
             });
-            md.appendMarkdown(`\n---\n`);
+            md.appendMarkdown(`\n`);
         }
 
-        if (memories.length > 0) {
-            md.appendMarkdown(`#### 💡 Purpose & Key Past Decisions:\n`);
-            memories.slice(0, 3).forEach(m => {
-                const date = m.timestamp ? new Date(m.timestamp).toLocaleDateString() : 'Past Session';
-                const title = this.extractMeaningfulTitle(m.question, m.answer, word);
-                md.appendMarkdown(`• **${title}** *(${date})*\n`);
-                const snippet = this.extractKeySnippet(m.answer);
-                if (snippet) {
-                    md.appendMarkdown(`  > ${snippet}\n`);
-                }
-            });
-            md.appendMarkdown(`\n---\n`);
-        }
-
+        // Tier 3: Code Evolution (Diff changes without conversational prompt leaks)
         if (fileActions.length > 0) {
             md.appendMarkdown(`#### 🛠️ Code Evolution:\n`);
             fileActions.slice(-2).forEach(fa => {
@@ -155,81 +294,108 @@ export class MemLiteHoverProvider implements vscode.HoverProvider {
             md.appendMarkdown(`\n`);
         }
 
-        md.appendMarkdown(`*[Click CodeLens above symbol for full decision timeline & diffs]*\n`);
+        // Tier 4: Past Decisions & Sessions (Filtered from CLI commands, code blocks, and chatbot chatter)
+        if (memories.length > 0) {
+            const cleanMems = this.extractCleanMemories(memories, word);
+            if (cleanMems.length > 0) {
+                md.appendMarkdown(`#### 💡 Past Decisions & Sessions:\n`);
+                cleanMems.slice(0, 2).forEach(cm => {
+                    md.appendMarkdown(`• **${cm.title}** *(${cm.date})*\n`);
+                    if (cm.snippet) {
+                        md.appendMarkdown(`  > ${cm.snippet}\n`);
+                    }
+                });
+                md.appendMarkdown(`\n`);
+            }
+        }
+
+        md.appendMarkdown(`---\n*[Click CodeLens above symbol for full decision timeline & diffs]*\n`);
 
         return new vscode.Hover(md, range);
     }
 
-    private extractMeaningfulTitle(question: string, answer: string, fallbackSymbol?: string): string {
-        const cleanQ = (question || '').replace(/^[-*#\s]+/, '').trim();
-        const isFiller = /^(?:continue|contnue|yes|no|ok|proceed|next|go ahead|do it|fix it|run|please|thanks?)\b/i.test(cleanQ) || cleanQ.length < 15;
+    private extractCleanMemories(memories: MemoryNode[], symbol: string): { title: string; date: string; snippet?: string }[] {
+        const results: { title: string; date: string; snippet?: string }[] = [];
 
-        // 1. If user prompt is meaningful (e.g. "Add support for IST timezone in backtest.py"), use it
-        if (!isFiller && cleanQ.length >= 15) {
-            return cleanQ.length > 80 ? cleanQ.substring(0, 77) + '...' : cleanQ;
+        for (const m of memories) {
+            const date = m.timestamp ? new Date(m.timestamp).toLocaleDateString() : 'Past Session';
+            
+            // 1. Session Title / Topic
+            let title = '';
+            const sessionTitle = this.db.getSessionTitle(m.conversationId);
+            if (sessionTitle && sessionTitle.trim().length > 3) {
+                title = `Session: ${sessionTitle.trim()}`;
+            } else if (m.project && m.project !== 'General' && m.project !== 'Default Project') {
+                title = `Session in ${m.project}`;
+            } else {
+                title = `Evolution of \`${symbol}\``;
+            }
+
+            // 2. Technical snippet strictly devoid of CLI command spam, code blocks, or chatbot filler
+            const snippet = this.extractCleanSnippet(m.answer, symbol);
+            results.push({ title, date, snippet: snippet || undefined });
         }
 
-        if (answer) {
-            // 2. Extract technical action headers (e.g. "### 🔍 Root Cause of Shutdown Freeze" -> "Root Cause of Shutdown Freeze")
-            const headingRegex = /(?:^|\n)#{1,4}\s*(?:[^\w\s]+\s*)?([^\n#]+)/g;
-            let hMatch;
-            while ((hMatch = headingRegex.exec(answer)) !== null) {
-                const title = hMatch[1].replace(/^[^\w\s]+/, '').trim();
-                if (title.length > 5 && !/^(?:code actions|changes|plan|steps|summary|notes|response|output|task)$/i.test(title)) {
-                    return title.length > 80 ? title.substring(0, 77) + '...' : title;
-                }
-            }
-
-            // 3. Extract bold summary / fix lines (e.g. "**Root Cause:** The database file was locked")
-            const boldRegex = /(?:^|\n)\*\*(?:Summary|Fix|Root Cause|Goal|Solution|Decision):\*\*\s*([^\n*]+)/i;
-            const bMatch = answer.match(boldRegex);
-            if (bMatch && bMatch[1] && bMatch[1].trim().length > 5) {
-                const bTitle = bMatch[1].trim();
-                return bTitle.length > 80 ? bTitle.substring(0, 77) + '...' : bTitle;
-            }
-
-            // 4. Extract first technical sentence, skipping chatbot chatter
-            const lines = answer.split('\n')
-                .map(l => l.trim())
-                .filter(l => l.length > 10 && !l.startsWith('#') && !l.startsWith('```'));
-            for (const line of lines) {
-                const cleanLine = line
-                    .replace(/^(?:Sure|Here is|I have|Done|Great|Certainly|Okay|Let me|I will)\b[,\s]*/i, '')
-                    .replace(/^[*\s-]+/, '')
-                    .trim();
-                if (cleanLine.length > 10) {
-                    const firstSentence = cleanLine.split(/(?<=[.!?])\s+/)[0] || cleanLine;
-                    if (firstSentence.length > 8) {
-                        return firstSentence.length > 80 ? firstSentence.substring(0, 77) + '...' : firstSentence;
-                    }
-                }
-            }
-        }
-
-        return fallbackSymbol ? `Architectural update in \`${fallbackSymbol}\`` : 'Code refinement & evolution';
+        return results;
     }
 
-    private extractKeySnippet(answer: string): string | null {
+    private extractCleanSnippet(answer: string, symbol: string): string | null {
         if (!answer) return null;
-        const lines = answer.split('\n')
-            .map(l => l.trim())
-            .filter(l => l.length > 15 && !l.startsWith('#') && !l.startsWith('```') && !l.startsWith('* **Chunk'));
-        
+
+        // Split answer and filter out all CLI, diff, code blocks, and system logs
+        const rawLines = answer.split('\n').map(l => l.trim());
+        const lines: string[] = [];
+        let inCodeBlock = false;
+
+        for (const l of rawLines) {
+            if (l.startsWith('```')) {
+                inCodeBlock = !inCodeBlock;
+                continue;
+            }
+            if (inCodeBlock) continue;
+            if (l.length < 15) continue;
+            if (l.startsWith('#') || l.startsWith('* **Chunk')) continue;
+            if (l.includes('Executed Command') || l.includes('Modified File:') || l.includes('Created File:') || l.includes('node -e')) continue;
+            lines.push(l);
+        }
+
+        // Search for lines that mention the symbol or describe technical change
+        const sym = symbol.toLowerCase();
         for (const line of lines) {
             const clean = line
-                .replace(/^(?:Sure|Here is|I have|Done|Great|Certainly|Okay|Let me|I will)\b[,\s]*/i, '')
-                .replace(/^[-*>\s]+/, '')
+                .replace(/^[-*•>\s]+/, '')
+                .replace(/^(?:Sure|Here is|I have|Done|Great|Certainly|Okay|Let me|I will|We have completed|In this turn)[,\s]*/i, '')
+                .replace(/\*\*/g, '')
+                .replace(/`/g, '')
                 .trim();
-            if (clean.length > 15 && !clean.toLowerCase().startsWith('code actions')) {
-                return clean.length > 100 ? clean.substring(0, 97) + '...' : clean;
+
+            if (clean.length < 15) continue;
+
+            if (clean.toLowerCase().includes(sym)) {
+                return clean.length > 120 ? clean.substring(0, 117) + '...' : clean;
             }
         }
+
+        // Clean technical resolution sentence (skipping generic chatter)
+        const bannedChatter = /^(?:we have completed|i will|let me|here is|certainly|sure|below is|done|i have|in this step|as requested)\b/i;
+        for (const line of lines) {
+            const clean = line
+                .replace(/^[-*•>\s]+/, '')
+                .replace(/\*\*/g, '')
+                .trim();
+
+            if (clean.length > 20 && !bannedChatter.test(clean) && !clean.toLowerCase().startsWith('code actions')) {
+                return clean.length > 120 ? clean.substring(0, 117) + '...' : clean;
+            }
+        }
+
         return null;
     }
 
     private extractActionDetails(fa: FileActionItem, symbol: string): string {
-        const intent = fa.intent || '';
-        const isFiller = /^(?:continue|contnue|yes|no|ok|proceed|next|go ahead|do it|fix it|run|please|thanks?)\b/i.test(intent.trim()) || intent.trim().length < 15;
+        const intent = (fa.intent || '').trim();
+        const isConversationalStory = /^(?:in\s+\w+|when\s+i|i\s+(?:asked|noticed|saw|tried|opened|think|dont|do not|have|want)|why\s+|how\s+|can\s+you|could\s+you|what\s+|where\s+|is\s+there)\b/i.test(intent);
+        const isFiller = /^(?:continue|contnue|yes|no|ok|proceed|next|go ahead|do it|fix it|run|please|thanks?)\b/i.test(intent) || intent.length < 10;
 
         let actionDesc = '';
         if (fa.diffSummary) {
@@ -244,12 +410,14 @@ export class MemLiteHoverProvider implements vscode.HoverProvider {
         const dateStr = fa.timestamp ? new Date(fa.timestamp).toLocaleDateString() : '';
         const dateTag = dateStr ? ` *(${dateStr})*` : '';
 
-        if (!isFiller && intent.length >= 15) {
-            const shortIntent = intent.length > 70 ? intent.substring(0, 67) + '...' : intent;
-            return `• **${shortIntent}** ${actionDesc ? `\`(${actionDesc})\`` : ''}${dateTag}`;
+        // If intent is a clean imperative action or toolSummary (not conversational story), use it
+        if (!isFiller && !isConversationalStory && intent.length >= 10 && intent.length <= 80 && !intent.includes('\n')) {
+            return `• **${intent}** ${actionDesc ? `\`(${actionDesc})\`` : ''}${dateTag}`;
         }
 
-        return `• **${fa.action === 'created' ? 'Defined' : 'Updated'} in \`${symbol}\`** ${actionDesc ? `\`(${actionDesc})\`` : ''}${dateTag}`;
+        // Otherwise use clean deterministic symbol modification label
+        const actionVerb = fa.action === 'created' ? 'Defined' : 'Updated';
+        return `• **${actionVerb} logic in \`${symbol}\`** ${actionDesc ? `\`(${actionDesc})\`` : ''}${dateTag}`;
     }
 
     private getCleanRelPath(filePath: string): string {
