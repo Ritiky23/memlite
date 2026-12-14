@@ -2,6 +2,21 @@
 
 All notable changes to the **MemLite** extension are documented in this file.
 
+## [2.3.0] - 2026-12-14
+
+### 🔌 1-Click MCP Auto-Connector (`MemLite: Connect AI Tools (MCP)`)
+- **Automatic IDE & CLI Detection**: Discovers installed AI coding tools (**Antigravity IDE**, **Cursor IDE**, **Claude Code CLI**, **Claude Desktop**, and **Windsurf IDE**) and shows connection status (`Already connected`, `Detected`, or `Not detected`).
+- **Python Environment Verification**: Automatically resolves workspace `.venv` or system Python and verifies `import memlite.mcp_server` before wiring configs.
+- **Safe Atomic Config Merge**: Preserves all existing `mcpServers` entries while registering `memlite` (`-m memlite.mcp_server`).
+
+### ⚡ Instant Scoped Context Capsule (`Alt+Shift+M`)
+- **Symbol- & File-Scoped Injection**: Detects the innermost symbol under your cursor via `DocumentSymbolProvider` (with regex fallback) and extracts its in-source purpose (`extractInSourcePurpose`).
+- **Token-Budgeted Capsule**: Combines scoped + global active invariants, recent symbol/file edits, and past decisions into a compact context block staged directly to AI chat & clipboard.
+- **3-Way Access**: Trigger via **`Alt+Shift+M`**, the **`MemLite Context`** status bar button, or **Right-Click inside any editor** (`MemLite: Copy Scoped Context for Current File & Symbol`).
+
+### 🧹 Stability & Cleanup
+- Removed stray syntax text in `extension.ts` `activate()` for clean compilation.
+
 ## [2.2.1] - 2026-11-09
 
 ### 🎯 High-Precision In-Source & Tiered Symbol Provenance

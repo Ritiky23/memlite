@@ -2,7 +2,7 @@
     "name": "memlite-extension",
     "displayName": "MemLite — Local AI Memory & Context Recovery Hub",
     "description": "Offline-first memory engine and tiered context recovery system for AI coding assistants.",
-    "version": "2.2.1",
+    "version": "2.3.0",
     "publisher": "memlite",
     "icon": "media/logo.png",
 
@@ -66,9 +66,32 @@
             {
                 "command": "memlite.explainSymbol",
                 "title": "MemLite: Explain Why This Code Exists"
+            },
+            {
+                "command": "memlite.connectAiTools",
+                "title": "MemLite: Connect AI Tools (MCP)"
+            },
+            {
+                "command": "memlite.copyScopedContext",
+                "title": "MemLite: Copy Scoped Context for Current File & Symbol"
+            }
+        ],
+        "keybindings": [
+            {
+                "command": "memlite.copyScopedContext",
+                "key": "alt+shift+m",
+                "mac": "alt+shift+m",
+                "when": "editorTextFocus"
             }
         ],
         "menus": {
+            "editor/context": [
+                {
+                    "command": "memlite.copyScopedContext",
+                    "when": "editorTextFocus",
+                    "group": "navigation@1"
+                }
+            ],
             "view/title": [
                 {
                     "command": "memlite.exportDatabase",

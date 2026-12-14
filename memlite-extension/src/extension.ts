@@ -6,6 +6,8 @@ import { MemoryDatabase } from './database';
 import { TranscriptWatcher } from './watcher';
 import { MemoryGraphWebviewProvider } from './webview';
 import { MemLiteCodeLensProvider, MemLiteHoverProvider } from './codelens';
+import { connectAiToolsCommand } from './mcpConnector';
+import { copyScopedContextCommand } from './scopedContext';
 
 let watcher: TranscriptWatcher | null = null;
 let activePanel: vscode.WebviewPanel | undefined = undefined;
@@ -402,6 +404,28 @@ export function activate(context: vscode.ExtensionContext) {
             await handleExportContextFile(items);
         })
     );
+
+    // Command: 1-Click MCP Auto-Connect for Antigravity, Cursor, Claude, Windsurf
+    context.subscriptions.push(
+        vscode.commands.registerCommand('memlite.connectAiTools', async () => {
+            await connectAiToolsCommand();
+        })
+    );
+
+    // Command: Instant Scoped Context Capsule (Ctrl+Alt+M) for current file & symbol
+    context.subscriptions.push(
+        vscode.commands.registerCommand('memlite.copyScopedContext', async () => {
+            await copyScopedContextCommand(db, stageContextToChat);
+        })
+    );
+
+    // Status Bar shortcut for 1-click scoped context injection
+    const statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+    statusBarItem.command = 'memlite.copyScopedContext';
+    statusBarItem.text = '$(sparkle) MemLite Context';
+    statusBarItem.tooltip = 'Copy scoped MemLite context for current file & symbol (Alt+Shift+M)';
+    statusBarItem.show();
+    context.subscriptions.push(statusBarItem);
 }
 
 function compileContextBlock(text: string, answer: string, connected: { question: string; answer: string }[]): string {
