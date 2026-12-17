@@ -70,6 +70,7 @@ export class MemoryDatabase {
     private symbolNodesMap: Map<string, MemoryNode[]> = new Map();
     private symbolActionsMap: Map<string, FileActionItem[]> = new Map();
     private saveTimeout: NodeJS.Timeout | null = null;
+    private lastSelfWriteAt: number = 0;
 
     constructor(storagePath: string) {
         if (!fs.existsSync(storagePath)) {
@@ -84,13 +85,19 @@ export class MemoryDatabase {
 
         this.load();
 
-        // Watch invariants.json for real-time updates from Python MCP server
+        // Watch invariants.json and memlite_db.json for real-time updates from Python MCP server
         try {
             if (fs.existsSync(this.invariantsPath)) {
                 fs.watchFile(this.invariantsPath, { interval: 1000 }, () => {
                     this.notifyInvariantsChanged();
                 });
             }
+            fs.watchFile(this.dbPath, { interval: 1000 }, (curr, prev) => {
+                if (curr.mtimeMs > prev.mtimeMs && Date.now() - this.lastSelfWriteAt > 1500) {
+                    this.load();
+                    this.notifyInvariantsChanged();
+                }
+            });
         } catch (_) {}
     }
 
@@ -117,6 +124,9 @@ export class MemoryDatabase {
         try {
             if (this.invariantsPath && fs.existsSync(this.invariantsPath)) {
                 fs.unwatchFile(this.invariantsPath);
+            }
+            if (this.dbPath) {
+                fs.unwatchFile(this.dbPath);
             }
         } catch (_) {}
     }
@@ -562,6 +572,7 @@ export class MemoryDatabase {
             fs.writeFileSync(tempPath, content, 'utf8');
             tempCreated = true;
 
+            this.lastSelfWriteAt = Date.now();
             try {
                 fs.renameSync(tempPath, this.dbPath);
                 tempCreated = false;

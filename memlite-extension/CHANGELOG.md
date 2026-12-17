@@ -2,6 +2,19 @@
 
 All notable changes to the **MemLite** extension are documented in this file.
 
+## [2.4.0] - 2026-12-17
+
+### 🧠 Unified SQLite + Cognitive Graph Bridge (`memlite.db`)
+- **Killed the JSON Split-Brain**: Added `memlite/bridge.py` (`python -m memlite.bridge`) and `PythonBridgeClient` (`src/pythonBridge.ts`) so IDE transcript steps flow directly into `~/.memlite/memlite.db` with FAISS/FTS5 indexing and `CognitiveGraphEngine` anchor linking.
+- **Automatic Legacy Migration**: One-time background sync of historical decisions and code changes from `memlite_db.json` into `memlite.db` (`.sqlite_migrated` marker).
+
+### 🔗 1-Hop Dependency & Hybrid Scoped Context (`Alt+Shift+M`)
+- **1-Hop Import Resolution**: `scopedContext.ts` parses local TS/JS and Python imports in the active file to surface invariants and decisions from directly imported modules.
+- **Hybrid `memlite.db` Retrieval**: Merges local invariants, symbol history, and semantic/FTS5/graph matches from `memlite.db` into the `Alt+Shift+M` context capsule.
+
+### ⏳ Coding-Specific Episodic Decay
+- Added `Invariant` / `Architecture` (`0.0` decay), `BugFix` / `Workaround` (`0.05` decay), `CodeDecision` (`0.08` decay), and `EpisodicChat` / `DebugTrace` (`1.5` decay) categories in `memlite/config.py`, with background consolidation on startup.
+
 ## [2.3.0] - 2026-12-14
 
 ### 🔌 1-Click MCP Auto-Connector (`MemLite: Connect AI Tools (MCP)`)

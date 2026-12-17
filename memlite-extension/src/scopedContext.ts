@@ -1,11 +1,14 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import * as fs from 'fs';
 import { MemoryDatabase, InvariantItem, MemoryNode, FileActionItem } from './database';
 import { extractInSourcePurpose } from './codelens';
+import { BridgeSearchResult, PythonBridgeClient } from './pythonBridge';
 
 const MAX_INVARIANT_ITEMS = 6;
 const MAX_ACTION_ITEMS = 3;
 const MAX_MEMORY_ITEMS = 3;
+const MAX_GRAPH_ITEMS = 4;
 
 function toRelativeUnixPath(fsPath: string): string {
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -22,6 +25,57 @@ function truncateText(text: string, maxChars: number): string {
     const clean = text.replace(/\s+/g, ' ').trim();
     if (clean.length <= maxChars) return clean;
     return clean.slice(0, maxChars - 3).trimEnd() + '...';
+}
+
+/**
+ * Extracts 1-hop local file imports (TS/JS relative imports and Python local imports)
+ * so invariants & decisions on directly depended modules surface automatically.
+ */
+export function extract1HopImports(document: vscode.TextDocument): string[] {
+    const dir = path.dirname(document.fileName);
+    const maxLines = Math.min(document.lineCount, 120);
+    const imports = new Set<string>();
+
+    const tsImportRegex = /(?:import\s+[^'"]*?\s+from\s+|import\s+|require\s*\(\s*)['"](\.[^'"]+)['"]/g;
+    const pyFromRegex = /^\s*from\s+(\.[a-zA-Z0-9_.]+|[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\s+import\b/;
+
+    const tryResolve = (baseTarget: string): string | null => {
+        const exts = ['', '.ts', '.tsx', '.js', '.jsx', '.py', '/index.ts', '/index.js', '/__init__.py'];
+        for (const ext of exts) {
+            const candidate = baseTarget + ext;
+            if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                return toRelativeUnixPath(candidate);
+            }
+        }
+        return null;
+    };
+
+    for (let i = 0; i < maxLines; i++) {
+        const line = document.lineAt(i).text;
+        let match: RegExpExecArray | null;
+        tsImportRegex.lastIndex = 0;
+        while ((match = tsImportRegex.exec(line)) !== null) {
+            const resolved = tryResolve(path.resolve(dir, match[1]));
+            if (resolved) imports.add(resolved);
+        }
+
+        const pyMatch = pyFromRegex.exec(line);
+        if (pyMatch && pyMatch[1]) {
+            const mod = pyMatch[1];
+            const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+            const targetBase = mod.startsWith('.')
+                ? path.resolve(dir, mod.replace(/^\.+/, '').replace(/\./g, '/'))
+                : workspaceRoot
+                    ? path.resolve(workspaceRoot, mod.replace(/\./g, '/'))
+                    : null;
+            if (targetBase) {
+                const resolved = tryResolve(targetBase);
+                if (resolved) imports.add(resolved);
+            }
+        }
+    }
+
+    return Array.from(imports).slice(0, 8);
 }
 
 function findInnermostSymbol(
@@ -108,15 +162,21 @@ export function formatScopedCapsule(params: {
     relFile: string;
     symbolName: string | null;
     purpose: string | null;
+    importedFiles?: string[];
     invariants: InvariantItem[];
     actions: FileActionItem[];
     memories: MemoryNode[];
+    graphHits?: BridgeSearchResult[];
 }): string {
     const headerTarget = params.symbolName ? `${params.relFile} -> ${params.symbolName}` : params.relFile;
     const lines: string[] = [`[MEMLITE SCOPED CONTEXT: ${headerTarget}]`];
 
     if (params.purpose) {
         lines.push(`Purpose: ${truncateText(params.purpose, 180)}`);
+    }
+
+    if (params.importedFiles && params.importedFiles.length > 0) {
+        lines.push(`1-Hop Dependencies: ${params.importedFiles.map((f) => path.basename(f)).join(', ')}`);
     }
 
     if (params.invariants.length > 0) {
@@ -141,6 +201,13 @@ export function formatScopedCapsule(params: {
         }
     }
 
+    if (params.graphHits && params.graphHits.length > 0) {
+        lines.push(`Semantic & Graph Matches (memlite.db):`);
+        for (const hit of params.graphHits.slice(0, MAX_GRAPH_ITEMS)) {
+            lines.push(`- [${hit.category}] ${truncateText(hit.content, 170)}`);
+        }
+    }
+
     if (lines.length === 1) {
         lines.push(`No recorded invariants or prior decisions for this scope yet.`);
     }
@@ -149,12 +216,14 @@ export function formatScopedCapsule(params: {
 }
 
 /**
- * Builds a compact, token-budgeted context capsule for the active file & cursor symbol
- * and stages it into AI chat + clipboard.
+ * Builds a compact, token-budgeted context capsule for the active file, cursor symbol,
+ * and 1-hop imported dependencies (combining local invariants + unified SQLite/FAISS/Graph hits).
  */
 export async function copyScopedContextCommand(
     db: MemoryDatabase,
-    stageToChat: (text: string, prefix?: string) => Promise<void>
+    stageToChat: (text: string, prefix?: string) => Promise<void>,
+    pythonBridge?: PythonBridgeClient,
+    currentProject?: string
 ): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.uri.scheme !== 'file') {
@@ -167,13 +236,16 @@ export async function copyScopedContextCommand(
     const symbolInfo = await resolveSymbolAtCursor(document, selection.active);
     const symbolName = symbolInfo?.name ?? null;
     const purpose = symbolInfo ? extractInSourcePurpose(document, symbolInfo.line) : null;
+    const importedFiles = extract1HopImports(document);
 
-    // Combine file/symbol invariants with top global invariants, deduplicated by id
+    // Combine active file/symbol invariants, 1-hop dependency invariants, and global invariants
     const scopedInvs = db.getInvariantsForFileOrSymbol(relFile, symbolName ? [symbolName] : [], false);
+    const depInvs = importedFiles.flatMap((imp) => db.getInvariantsForFileOrSymbol(imp, [], false));
     const globalInvs = db.getActiveInvariants('global').filter((inv) => inv.scope === 'global');
+
     const seenIds = new Set<string>();
     const invariants: InvariantItem[] = [];
-    for (const inv of [...scopedInvs, ...globalInvs]) {
+    for (const inv of [...scopedInvs, ...depInvs, ...globalInvs]) {
         if (!seenIds.has(inv.id)) {
             seenIds.add(inv.id);
             invariants.push(inv);
@@ -183,13 +255,21 @@ export async function copyScopedContextCommand(
     const actions = collectRecentFileActions(db, relFile, symbolName);
     const memories = symbolName ? db.getMemoriesForSymbol(symbolName).slice(-MAX_MEMORY_ITEMS).reverse() : [];
 
+    // Query unified Python SQLite/FAISS/CognitiveGraph engine when available
+    const searchQuery = [symbolName, purpose, path.basename(relFile)].filter(Boolean).join(' ');
+    const graphHits = pythonBridge
+        ? await pythonBridge.searchContext(searchQuery, [relFile, ...importedFiles], currentProject, MAX_GRAPH_ITEMS)
+        : [];
+
     const capsule = formatScopedCapsule({
         relFile,
         symbolName,
         purpose,
+        importedFiles,
         invariants,
         actions,
         memories,
+        graphHits,
     });
 
     const approxTokens = Math.ceil(capsule.length / 4);

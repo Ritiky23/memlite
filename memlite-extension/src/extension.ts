@@ -8,11 +8,14 @@ import { MemoryGraphWebviewProvider } from './webview';
 import { MemLiteCodeLensProvider, MemLiteHoverProvider } from './codelens';
 import { connectAiToolsCommand } from './mcpConnector';
 import { copyScopedContextCommand } from './scopedContext';
+import { PythonBridgeClient } from './pythonBridge';
+import { curateMemoryCommand } from './curator';
 
 let watcher: TranscriptWatcher | null = null;
 let activePanel: vscode.WebviewPanel | undefined = undefined;
 let dbInstance: MemoryDatabase | null = null;
 let codeLensProviderInstance: MemLiteCodeLensProvider | null = null;
+let pythonBridgeInstance: PythonBridgeClient | null = null;
 
 export function getCurrentWorkspaceProject(): string {
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -58,9 +61,31 @@ export function activate(context: vscode.ExtensionContext) {
     }
 
     const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const pythonBridge = new PythonBridgeClient();
+    pythonBridgeInstance = pythonBridge;
+
+    // One-time background sync of legacy JSON decisions into unified ~/.memlite/memlite.db (project-balanced)
+    const sqliteMigrationMarker = path.join(masterDbPath, '.sqlite_migrated_v2');
+    if (!fs.existsSync(sqliteMigrationMarker)) {
+        setTimeout(() => {
+            const jsonDbFile = path.join(masterDbPath, 'memlite_db.json');
+            void pythonBridge.purgeNoise().then(() =>
+                pythonBridge.migrateJson(jsonDbFile, 250)
+            ).then((res) => {
+                if (res) {
+                    try { fs.writeFileSync(sqliteMigrationMarker, new Date().toISOString(), 'utf8'); } catch (_) {}
+                }
+            });
+        }, 4000);
+    }
+
+    // Periodic episodic forgetting/decay cleanup in background
+    setTimeout(() => {
+        void pythonBridge.consolidate();
+    }, 10000);
 
     // Initialize and start log watcher
-    watcher = new TranscriptWatcher(db, workspaceRoot);
+    watcher = new TranscriptWatcher(db, workspaceRoot, pythonBridge);
     watcher.start();
 
     // Register CodeLens and Hover Providers for Institutional Memory ("Why does this code exist?")
@@ -412,10 +437,27 @@ export function activate(context: vscode.ExtensionContext) {
         })
     );
 
-    // Command: Instant Scoped Context Capsule (Ctrl+Alt+M) for current file & symbol
+    // Command: Instant Scoped Context Capsule (Alt+Shift+M) for current file & symbol
     context.subscriptions.push(
         vscode.commands.registerCommand('memlite.copyScopedContext', async () => {
-            await copyScopedContextCommand(db, stageContextToChat);
+            await copyScopedContextCommand(
+                db,
+                stageContextToChat,
+                pythonBridgeInstance ?? undefined,
+                getCurrentWorkspaceProject()
+            );
+        })
+    );
+
+    // Command: Curate & Clean Memory (Tier 1 vscode.lm -> Tier 2 MCP Agent)
+    context.subscriptions.push(
+        vscode.commands.registerCommand('memlite.curateMemory', async () => {
+            await curateMemoryCommand(
+                db,
+                pythonBridge,
+                stageContextToChat,
+                getCurrentWorkspaceProject()
+            );
         })
     );
 
@@ -525,6 +567,9 @@ export async function stageContextToChat(contextText: string, notificationPrefix
 export function deactivate() {
     if (watcher) {
         watcher.stop();
+    }
+    if (pythonBridgeInstance) {
+        pythonBridgeInstance.stop();
     }
     if (dbInstance) {
         dbInstance.flush();

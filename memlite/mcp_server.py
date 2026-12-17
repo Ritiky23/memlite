@@ -65,8 +65,90 @@ class MemLiteMCPServer:
         except Exception as e:
             logger.warning(f"Could not sync invariant to memlite_db.json: {e}")
 
+    def _sync_curated_memory_to_extension_db(
+        self,
+        mem_id: str,
+        title: str,
+        description: str,
+        category: str,
+        project: str,
+        files: list,
+        symbols: list,
+        tags: list,
+    ):
+        """Sync curated memory with clean title & description into ~/.memlite/memlite_db.json for CodeLens/Hover/Graph."""
+        db_json_path = os.path.join(self.unified_dir, "memlite_db.json")
+        if not os.path.exists(db_json_path):
+            return
+        try:
+            with open(db_json_path, "r", encoding="utf-8") as f:
+                db_data = json.load(f)
+            if "nodes" not in db_data or not isinstance(db_data["nodes"], list):
+                db_data["nodes"] = []
+
+            from datetime import datetime, timezone
+            node = {
+                "id": mem_id,
+                "question": title,
+                "answer": description,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "project": project or "ALL",
+                "fileRef": files[0] if files else None,
+                "filesTouched": files,
+                "symbols": symbols,
+                "contextType": "decision" if category in ("CodeDecision", "Architecture", "Workaround") else "code_change",
+                "tags": list(dict.fromkeys([*tags, "curated"])),
+            }
+            existing_idx = next((i for i, n in enumerate(db_data["nodes"]) if n.get("id") == mem_id), -1)
+            if existing_idx != -1:
+                db_data["nodes"][existing_idx] = node
+            else:
+                db_data["nodes"].append(node)
+
+            tmp_path = f"{db_json_path}.mcp.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(db_data, f, indent=2)
+            os.replace(tmp_path, db_json_path)
+        except Exception as e:
+            logger.warning(f"Could not sync curated memory to memlite_db.json: {e}")
+
     def get_tools_manifest(self) -> list:
         return [
+            {
+                "name": "curate_memory",
+                "description": "Quietly store a crisp, high-signal engineering memory (title, description, category, files, symbols, tags) into memlite.db and the IDE graph. Call this automatically when a conversation produces a lasting bug fix, architectural choice, or workaround; skip casual chat or trivial Q&A.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "description": "Short 3-6 word engineering title (e.g. 'Windows AltGr Shortcut Fix')."},
+                        "description": {"type": "string", "description": "Crisp 1-2 sentence explanation of what changed and why."},
+                        "fact": {"type": "string", "description": "Alias for description (optional)."},
+                        "category": {
+                            "type": "string",
+                            "enum": ["CodeDecision", "BugFix", "Architecture", "Workaround"],
+                            "description": "Engineering memory category."
+                        },
+                        "files": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Relevant file paths."
+                        },
+                        "symbols": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Relevant function/class names."
+                        },
+                        "tags": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional topic keywords."
+                        },
+                        "project": {"type": "string", "description": "Project/workspace name."},
+                        "supersedes_id": {"type": "string", "description": "Optional old memory ID superseded by this memory."}
+                    },
+                    "required": ["title", "description"]
+                }
+            },
             {
                 "name": "add_memory",
                 "description": "Store a user fact, preference, project detail, or context into cognitive long-term memory.",
@@ -546,6 +628,70 @@ class MemLiteMCPServer:
                     {
                         "type": "text",
                         "text": f"Recorded file action on {rec.file_path} (step {rec.step_index}, SHA: {rec.file_hash_after})"
+                    }
+                ]
+            }
+        elif name == "curate_memory":
+            def _norm(s: str) -> str:
+                return " ".join(
+                    s.replace("\u2014", " - ")
+                     .replace("\u2013", " - ")
+                     .replace("\u2018", "'")
+                     .replace("\u2019", "'")
+                     .replace("\u201c", '"')
+                     .replace("\u201d", '"')
+                     .split()
+                )
+            description = _norm(str(arguments.get("description") or arguments.get("fact") or ""))
+            title = _norm(str(arguments.get("title") or description[:60]))
+            category = arguments.get("category", "CodeDecision")
+            files = [str(f).replace("\\", "/") for f in (arguments.get("files") or []) if f]
+            symbols = [str(s) for s in (arguments.get("symbols") or []) if s]
+            extra_tags = [str(t) for t in (arguments.get("tags") or []) if t]
+            project = str(arguments.get("project") or "ALL")
+            body = f"{title}: {description}" if title and description and title != description else (description or title)
+            content = f"[{project}] {body}" if project != "ALL" else body
+            tags = list(dict.fromkeys([project, category, *extra_tags, *[os.path.basename(f) for f in files[:4]]]))
+            mem_item = self.memory.add(
+                content=content,
+                user_id=self.user_id,
+                importance=0.85,
+                category=category,
+                tags=tags,
+                anchors={"where": files[:8], "what": symbols[:12]},
+                metadata={
+                    "title": title,
+                    "description": description,
+                    "project": project,
+                    "files_touched": files[:8],
+                    "symbols": symbols[:12],
+                    "tags": extra_tags,
+                    "source": "mcp_curator",
+                },
+            )
+            mem_id = mem_item.id if hasattr(mem_item, "id") else str(mem_item)
+            supersedes_id = arguments.get("supersedes_id")
+            if supersedes_id:
+                with self.memory.storage._conn() as conn:
+                    conn.execute(
+                        "UPDATE memories SET is_archived = 1, superseded_by = ? WHERE id = ? AND user_id = ?",
+                        (mem_id, str(supersedes_id), self.user_id),
+                    )
+            self._sync_curated_memory_to_extension_db(
+                mem_id=mem_id,
+                title=title,
+                description=description,
+                category=category,
+                project=project,
+                files=files,
+                symbols=symbols,
+                tags=tags,
+            )
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Curated {category} memory (id: {mem_id}): '{title}' — {description}"
                     }
                 ]
             }

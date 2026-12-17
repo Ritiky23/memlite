@@ -319,7 +319,17 @@ export class MemLiteHoverProvider implements vscode.HoverProvider {
 
         for (const m of memories) {
             const date = m.timestamp ? new Date(m.timestamp).toLocaleDateString() : 'Past Session';
-            
+
+            // Curated memories already carry a crisp LLM-authored title (question) and description (answer)
+            if (m.tags && m.tags.includes('curated') && m.question && m.answer) {
+                results.unshift({
+                    title: m.question.trim(),
+                    date,
+                    snippet: m.answer.trim(),
+                });
+                continue;
+            }
+
             // 1. Session Title / Topic
             let title = '';
             const sessionTitle = this.db.getSessionTitle(m.conversationId);

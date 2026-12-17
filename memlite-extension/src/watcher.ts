@@ -4,10 +4,13 @@ import * as os from 'os';
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { MemoryDatabase, FileActionItem } from './database';
+import { PythonBridgeClient } from './pythonBridge';
+import { curateTurnsWithIdeLm } from './curator';
 
 export class TranscriptWatcher {
     private db: MemoryDatabase;
     private workspaceRoot?: string;
+    private pythonBridge?: PythonBridgeClient;
     private brainPath: string;
     private cursorProjectsPath: string;
     private watchers: Map<string, fs.FSWatcher> = new Map();
@@ -15,9 +18,10 @@ export class TranscriptWatcher {
     private alertedGuards: Set<string> = new Set();
     private watcherDebounceTimers: Map<string, NodeJS.Timeout> = new Map();
 
-    constructor(db: MemoryDatabase, workspaceRoot?: string) {
+    constructor(db: MemoryDatabase, workspaceRoot?: string, pythonBridge?: PythonBridgeClient) {
         this.db = db;
         this.workspaceRoot = workspaceRoot;
+        this.pythonBridge = pythonBridge;
         const homeDir = os.homedir() || process.env.USERPROFILE || process.env.HOME || '';
         this.brainPath = path.join(homeDir, '.gemini', 'antigravity-ide', 'brain');
         this.cursorProjectsPath = path.join(homeDir, '.cursor', 'projects');
@@ -359,6 +363,33 @@ export class TranscriptWatcher {
                 if (result.isNew || result.isUpdated) {
                     console.log(`Watcher: ${result.isNew ? 'Indexed' : 'Updated'} step ${turn.stepIndex} from conversation ${conversationId} (${toolInfo.filesTouched.length} files touched)`);
                     addedAny = true;
+                    if (this.pythonBridge && contextType !== 'discussion') {
+                        const bridge = this.pythonBridge;
+                        void curateTurnsWithIdeLm(
+                            [{
+                                stepKey,
+                                question: turn.question,
+                                answer: fullAnswer,
+                                files: toolInfo.filesTouched,
+                                symbols: toolInfo.symbols,
+                                project: turnProject,
+                            }],
+                            bridge
+                        ).then((curatedCount) => {
+                            if (curatedCount === null) {
+                                void bridge.ingestStep({
+                                    stepKey,
+                                    question: turn.question,
+                                    answer: fullAnswer,
+                                    project: turnProject,
+                                    contextType,
+                                    filesTouched: toolInfo.filesTouched,
+                                    symbols: toolInfo.symbols,
+                                    conversationId
+                                });
+                            }
+                        });
+                    }
                 }
             }
 

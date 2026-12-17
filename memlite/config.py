@@ -51,6 +51,14 @@ class MemLiteConfig(BaseModel):
             "Project": 0.4,
             "General": 1.0,
             "Temporary": 4.0,
+            # Coding & IDE cognitive categories
+            "Invariant": 0.0,
+            "Architecture": 0.0,
+            "BugFix": 0.05,
+            "Workaround": 0.05,
+            "CodeDecision": 0.08,
+            "EpisodicChat": 1.5,
+            "DebugTrace": 1.5,
         }
     )
 

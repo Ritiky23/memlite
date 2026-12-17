@@ -2,7 +2,7 @@
     "name": "memlite-extension",
     "displayName": "MemLite — Local AI Memory & Context Recovery Hub",
     "description": "Offline-first memory engine and tiered context recovery system for AI coding assistants.",
-    "version": "2.3.0",
+    "version": "2.4.0",
     "publisher": "memlite",
     "icon": "media/logo.png",
 
@@ -74,6 +74,10 @@
             {
                 "command": "memlite.copyScopedContext",
                 "title": "MemLite: Copy Scoped Context for Current File & Symbol"
+            },
+            {
+                "command": "memlite.curateMemory",
+                "title": "MemLite: Curate & Clean Memory (IDE LLM)"
             }
         ],
         "keybindings": [

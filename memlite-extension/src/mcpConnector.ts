@@ -94,7 +94,7 @@ function canImportMemlite(pythonCmd: string): boolean {
     }
 }
 
-function resolvePythonCommand(): { command: string; verified: boolean } {
+export function resolvePythonCommand(): { command: string; verified: boolean } {
     const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const isWin = process.platform === 'win32';
     const venvRel = isWin ? path.join('.venv', 'Scripts', 'python.exe') : path.join('.venv', 'bin', 'python');
@@ -149,6 +149,56 @@ function upsertMemliteConfig(configPath: string, pythonCmd: string): void {
     fs.renameSync(tempPath, configPath);
 }
 
+const RULE_START = '<!-- MEMLITE_AUTO_CURATE_START -->';
+const RULE_END = '<!-- MEMLITE_AUTO_CURATE_END -->';
+
+const MEMLITE_RULE_BODY = `${RULE_START}
+## MemLite Auto-Curation Rule
+During normal coding conversations, you decide whether a turn produced lasting engineering value:
+- **Save** when you make a bug fix, architectural choice, workaround, or user constraint by quietly calling MemLite's \`curate_memory\` MCP tool with \`title\`, \`description\`, \`category\`, \`files\`, \`symbols\`, \`tags\`, and \`project\`.
+- **Skip** casual chat, greetings, or transient Q&A—do not pollute memory with noise.
+${RULE_END}`;
+
+function upsertMarkdownRule(filePath: string, headerPrefix: string = ''): void {
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+    }
+    let existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : headerPrefix;
+    const blockRegex = new RegExp(`${RULE_START}[\\s\\S]*?${RULE_END}`, 'm');
+    if (blockRegex.test(existing)) {
+        existing = existing.replace(blockRegex, MEMLITE_RULE_BODY);
+    } else {
+        const sep = existing.endsWith('\n') || existing === '' ? '' : '\n\n';
+        existing = `${existing}${sep}${MEMLITE_RULE_BODY}\n`;
+    }
+    const tempPath = `${filePath}.memlite.tmp`;
+    fs.writeFileSync(tempPath, existing, 'utf8');
+    fs.renameSync(tempPath, filePath);
+}
+
+async function installAutoCurationRules(selectedTargets: McpTarget[]): Promise<string[]> {
+    const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const homeDir = getHomeDir();
+    const installed: string[] = [];
+
+    for (const target of selectedTargets) {
+        if (target.id === 'cursor' && workspaceRoot) {
+            const mdcPath = path.join(workspaceRoot, '.cursor', 'rules', 'memlite.mdc');
+            const frontmatter = `---\ndescription: MemLite automatic memory curation rule\nalwaysApply: true\n---\n\n`;
+            upsertMarkdownRule(mdcPath, frontmatter);
+            installed.push('Cursor (.cursor/rules/memlite.mdc)');
+        } else if (target.id === 'claude-code' && workspaceRoot) {
+            upsertMarkdownRule(path.join(workspaceRoot, 'CLAUDE.md'));
+            installed.push('Claude Code (CLAUDE.md)');
+        } else if (target.id === 'antigravity') {
+            upsertMarkdownRule(path.join(homeDir, '.gemini', 'GEMINI.md'));
+            installed.push('Antigravity (~/.gemini/GEMINI.md)');
+        }
+    }
+    return installed;
+}
+
 /**
  * Prompts the user to select installed AI coding tools and wires up MemLite's MCP server config.
  */
@@ -201,9 +251,23 @@ export async function connectAiToolsCommand(): Promise<void> {
     }
 
     if (connected.length > 0) {
-        vscode.window.showInformationMessage(
-            `🧠 MemLite MCP connected for: ${connected.join(', ')}. Restart those tools to load MemLite.`
+        const installRule = await vscode.window.showInformationMessage(
+            `🧠 MemLite MCP connected for: ${connected.join(', ')}. Install the MemLite Auto-Curation Rule so your IDE LLM automatically saves crisp memories during chat?`,
+            'Yes (Recommended)',
+            'Skip'
         );
+        if (installRule === 'Yes (Recommended)') {
+            try {
+                const rulePaths = await installAutoCurationRules(selected.map((s) => s.target));
+                if (rulePaths.length > 0) {
+                    vscode.window.showInformationMessage(
+                        `✅ Installed MemLite Auto-Curation Rule for: ${rulePaths.join(', ')}`
+                    );
+                }
+            } catch (err) {
+                vscode.window.showWarningMessage(`MemLite rule install skipped: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
     }
     if (failed.length > 0) {
         vscode.window.showErrorMessage(`MemLite MCP setup failed for: ${failed.join(' | ')}`);
