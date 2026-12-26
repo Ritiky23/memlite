@@ -17,7 +17,7 @@
 
     // DOM Elements - Canvas & Controls
     const canvas = document.getElementById('graph-canvas');
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas ? canvas.getContext('2d') : null;
     const container = document.getElementById('canvas-container');
     const btnZoomIn = document.getElementById('btn-zoom-in');
     const btnZoomOut = document.getElementById('btn-zoom-out');
@@ -102,7 +102,7 @@
     let timelineSessionLimit = 5;
 
     // Toast Notification System
-    function showToast(message, icon = '⚡') {
+    function showToast(message, icon = '') {
         const toastContainer = document.getElementById('toast-container');
         if (!toastContainer) return;
         const toast = document.createElement('div');
@@ -167,7 +167,7 @@
 
     // Canvas Resize Handler
     function resizeCanvas() {
-        if (!container) return;
+        if (!container || !canvas || !ctx) return;
         const dpr = window.devicePixelRatio || 1;
         const rect = container.getBoundingClientRect();
         canvas.width = rect.width * dpr;
@@ -485,8 +485,8 @@
         };
     }
 
-    // Canvas Mouse & Interaction Handlers
-    canvas.addEventListener('mousedown', e => {
+    if (canvas) {
+        canvas.addEventListener('mousedown', e => {
         const coords = getTransformedCoords(e);
         
         const clickedNode = visibleNodes.find(node => {
@@ -563,24 +563,25 @@
         transform.k = Math.max(0.3, Math.min(transform.k, 3));
         draw();
     });
+    }
 
     // Zoom Controls
-    btnZoomIn.addEventListener('click', () => {
+    if (btnZoomIn) btnZoomIn.addEventListener('click', () => {
         transform.k = Math.min(transform.k * 1.25, 3);
         draw();
     });
 
-    btnZoomOut.addEventListener('click', () => {
+    if (btnZoomOut) btnZoomOut.addEventListener('click', () => {
         transform.k = Math.max(transform.k / 1.25, 0.3);
         draw();
     });
 
-    btnResetView.addEventListener('click', () => {
+    if (btnResetView) btnResetView.addEventListener('click', () => {
         transform = { x: 50, y: 60, k: 0.95 };
         draw();
     });
 
-    btnFitScreen.addEventListener('click', fitToScreen);
+    if (btnFitScreen) btnFitScreen.addEventListener('click', fitToScreen);
 
     function fitToScreen() {
         if (visibleNodes.length === 0) return;
@@ -747,7 +748,7 @@
             btnPin.classList.add('pinned');
             if (pinLabel) pinLabel.innerText = 'Staged';
             cartDrawer.classList.remove('collapsed');
-            showToast('Staged item to context cart', '⚡');
+            showToast('Staged item to context cart');
         }
         updateCartUI();
         draw();
@@ -796,7 +797,7 @@
         });
         if (vscode) {
             vscode.postMessage({ type: 'exportContextFile', items: items });
-            showToast('Rehydrating agent via .memlite_context.md', '⚡');
+            showToast('Rehydrating agent via .memlite_context.md');
         }
     });
 
@@ -1172,212 +1173,163 @@
         });
     }
 
-    // VIEW 1: Context Recovery Deck Rendering (4 Columns)
+    // VIEW 1: Clean Single-Column Rules & Memory Overview
     function renderBoard() {
         if (currentView !== 'board') return;
 
-        const hasSearch = (searchInput.value || '').trim().length >= 2;
-
-        // 1. Column 1: Invariants & Rules (Tier 0)
-        colCardsInvariants.innerHTML = '';
-        const activeInvariants = rawInvariants.filter(r => r.status === 'ACTIVE');
-        countInvariants.innerText = activeInvariants.length;
-
-        if (activeInvariants.length === 0) {
-            colCardsInvariants.innerHTML = `
-                <div class="deck-empty-state">
-                    <span class="deck-empty-icon">🔒</span>
-                    <div>No active Tier 0 constraints.</div>
-                    <div class="deck-empty-hint">Click "+ Rule" above to register architectural decisions or negative constraints.</div>
-                </div>
-            `;
-        } else {
-            activeInvariants.forEach(inv => {
-                const card = document.createElement('div');
-                card.className = 'deck-card invariant-card';
-
-                const scopeBadge = inv.scope && inv.scope !== 'global' 
-                    ? `<span class="step-pill" style="font-size: 8px;">${escapeHtml(inv.scope)}</span>` 
-                    : '';
-                const typeLabel = (inv.ruleType || 'RULE').replace(/_/g, ' ');
-
-                card.innerHTML = `
-                    <div class="card-meta-row">
-                        <span class="mono-badge">${escapeHtml(typeLabel)}</span>
-                        <button class="revoke-btn" onclick="event.stopPropagation(); window.revokeInvariant('${inv.id}')" title="Revoke rule to avoid deadlocks">
-                            Revoke
-                        </button>
-                    </div>
-                    <div class="invariant-content">${escapeHtml(inv.content)}</div>
-                    <div class="card-sub-row">
-                        ${scopeBadge}
-                        <span style="font-family: monospace; color: var(--text-faint);">id:${inv.id}</span>
-                    </div>
-                `;
-                colCardsInvariants.appendChild(card);
-            });
+        const searchQuery = (searchInput.value || '').trim().toLowerCase();
+        const hasSearch = searchQuery.length >= 2;
+        const projBadge = document.getElementById('overview-project-badge');
+        if (projBadge) {
+            projBadge.innerText = (selectedProjectFilter && selectedProjectFilter !== 'ALL')
+                ? selectedProjectFilter
+                : 'All Repos';
         }
 
-        // 2. Column 2: Causal File Timeline (Tier 1 & 2)
-        colCardsFiles.innerHTML = '';
-        countFiles.innerText = rawFileActions.length;
+        // 1. Active Invariants
+        if (colCardsInvariants) {
+            colCardsInvariants.innerHTML = '';
+            const activeInvariants = rawInvariants.filter(r => {
+                if (r.status !== 'ACTIVE') return false;
+                if (!hasSearch) return true;
+                return (r.content || '').toLowerCase().includes(searchQuery) || (r.scope || '').toLowerCase().includes(searchQuery);
+            });
+            if (countInvariants) countInvariants.innerText = activeInvariants.length;
 
-        if (rawFileActions.length === 0) {
-            colCardsFiles.innerHTML = `
-                <div class="deck-empty-state">
-                    <span class="deck-empty-icon">🛠️</span>
-                    <div>No file actions recorded yet.</div>
-                    <div class="deck-empty-hint">Created, modified, and diffed files from AI sessions stream here automatically.</div>
-                </div>
-            `;
-        } else {
-            const displayedActions = rawFileActions.slice(0, fileDeckLimit);
-            displayedActions.forEach((fa) => {
-                const card = document.createElement('div');
-                card.className = 'deck-card file-card';
-                
-                const fileName = pathBasename(fa.filePath);
-                const dirPath = pathDirname(fa.filePath);
-                const isLarge = (fa.diffSummary || '').startsWith('[LARGE DIFF');
-                let diffBlock = '';
-                
-                if (isLarge) {
-                    diffBlock = `<div class="diff-breadcrumb-box">${escapeHtml(fa.diffSummary)}</div>`;
-                } else if (fa.diffSummary && fa.diffSummary.trim().length > 0) {
-                    const lines = fa.diffSummary.trim().split('\n').slice(0, 6);
-                    const styledLines = lines.map(l => {
-                        const escaped = escapeHtml(l);
-                        if (l.startsWith('+') && !l.startsWith('+++')) {
-                            return `<span style="color: #4ade80;">${escaped}</span>`;
-                        } else if (l.startsWith('-') && !l.startsWith('---')) {
-                            return `<span style="color: #f87171;">${escaped}</span>`;
-                        }
-                        return `<span style="color: #94a3b8;">${escaped}</span>`;
-                    }).join('\n');
-                    diffBlock = `<pre class="diff-preview-box">${styledLines}</pre>`;
+            if (activeInvariants.length === 0) {
+                colCardsInvariants.innerHTML = `
+                    <div class="overview-empty">
+                        No active invariants yet. Click <strong>+ Add Rule</strong> to enforce a constraint with live editor squiggles.
+                    </div>
+                `;
+            } else {
+                activeInvariants.forEach(inv => {
+                    const card = document.createElement('div');
+                    card.className = 'overview-card invariant';
+
+                    const scopeLabel = inv.scope && inv.scope !== 'global' ? inv.scope : 'global';
+                    const typeLabel = (inv.ruleType || 'RULE').replace(/_/g, ' ');
+                    const patternHint = inv.pattern ? `<div class="overview-hint">pattern: <code>${escapeHtml(inv.pattern)}</code></div>` : '';
+
+                    card.innerHTML = `
+                        <div class="overview-card-top">
+                            <span class="mono-badge">${escapeHtml(typeLabel)}</span>
+                            <span class="overview-scope-tag">${escapeHtml(scopeLabel)}</span>
+                            <div class="overview-card-actions">
+                                <button class="overview-mini-btn btn-copy-inv" title="Copy rule for AI agent">Copy</button>
+                                <button class="revoke-btn btn-revoke-inv" title="Revoke rule">Revoke</button>
+                            </div>
+                        </div>
+                        <div class="overview-card-body">${escapeHtml(inv.content)}</div>
+                        ${patternHint}
+                    `;
+                    card.querySelector('.btn-copy-inv').addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        window.copyTextToAgent(inv.content || '');
+                    });
+                    card.querySelector('.btn-revoke-inv').addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        window.revokeInvariant(inv.id);
+                    });
+                    colCardsInvariants.appendChild(card);
+                });
+            }
+        }
+
+        // 2. Curated Memories (workspace-scoped, sorted newest-first, excludes raw auto-log noise)
+        const colCurated = document.getElementById('col-cards-curated');
+        const countCurated = document.getElementById('count-curated');
+        if (colCurated) {
+            colCurated.innerHTML = '';
+            const curatedNodes = rawNodes.filter(n => {
+                if (n.type !== 'qa' || !n.details) return false;
+                const tags = Array.isArray(n.details.tags) ? n.details.tags : [];
+                // Ignore raw auto-logged transcripts that merely mention the word "curated"
+                const isCurated = tags.includes('curated') && !tags.includes('auto-log');
+                const proj = n.details.project || 'General';
+                const matchesProject = !selectedProjectFilter || selectedProjectFilter === 'ALL' || proj === selectedProjectFilter;
+                if (!isCurated) return false;
+                if (!matchesProject && !hasSearch) return false;
+                if (hasSearch) {
+                    const hay = `${n.details.question || ''} ${n.details.answer || ''} ${(n.details.filesTouched || []).join(' ')}`.toLowerCase();
+                    if (!hay.includes(searchQuery)) return false;
                 }
-
-                card.innerHTML = `
-                    <div class="card-meta-row">
-                        <span class="step-pill">Step ${fa.stepIndex}</span>
-                        <span class="action-tag action-${fa.action}">${escapeHtml(fa.action)}</span>
-                    </div>
-                    <div class="file-name-row">
-                        <button class="file-link-btn" title="Click to open file in editor" onclick="event.stopPropagation(); window.openFileInEditor('${escapeHtml(fa.filePath)}')">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #94a3b8; flex-shrink: 0;"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
-                            <span class="file-basename">${escapeHtml(fileName)}</span>
-                        </button>
-                    </div>
-                    ${dirPath ? `<div class="file-dirname" title="${escapeHtml(dirPath)}">${escapeHtml(dirPath)}/</div>` : ''}
-                    ${fa.intent ? `<div class="file-intent">"${escapeHtml(fa.intent)}"</div>` : ''}
-                    ${diffBlock}
-                    <div class="card-sub-row">
-                        <span style="font-family: monospace;">sha:${fa.fileHashAfter ? fa.fileHashAfter.substring(0, 7) : 'head'}</span>
-                        <span style="color: #94a3b8;">+<strong style="color: #4ade80;">${fa.linesAdded}</strong> / -<strong style="color: #f87171;">${fa.linesRemoved}</strong></span>
-                    </div>
-                `;
-                colCardsFiles.appendChild(card);
+                return true;
             });
 
-            if (rawFileActions.length > fileDeckLimit) {
-                const moreFilesDiv = document.createElement('div');
-                moreFilesDiv.style.textAlign = 'center';
-                moreFilesDiv.style.padding = '6px 0';
-                moreFilesDiv.innerHTML = `<button class="btn-action-ghost" id="btn-load-more-files" style="width: 100%; font-size: 10px; padding: 5px;">Show Earlier Modifications (${rawFileActions.length - fileDeckLimit} remaining)</button>`;
-                moreFilesDiv.querySelector('#btn-load-more-files').addEventListener('click', () => {
-                    fileDeckLimit += 30;
-                    renderBoard();
+            // Sort newest-first by valid timestamp
+            curatedNodes.sort((a, b) => {
+                const ta = Date.parse(a.details && a.details.timestamp) || 0;
+                const tb = Date.parse(b.details && b.details.timestamp) || 0;
+                return tb - ta;
+            });
+
+            if (countCurated) countCurated.innerText = curatedNodes.length;
+
+            if (curatedNodes.length === 0) {
+                colCurated.innerHTML = `
+                    <div class="overview-empty">
+                        No curated memories for this repo yet. Connect your AI tools with MCP and keep coding — your agent saves crisp decisions automatically.
+                    </div>
+                `;
+            } else {
+                curatedNodes.forEach(node => {
+                    const d = node.details;
+                    const card = document.createElement('div');
+                    card.className = 'overview-card memory';
+                    card.addEventListener('click', () => selectNode(node));
+
+                    const files = Array.isArray(d.filesTouched) ? d.filesTouched : (d.fileRef ? [d.fileRef] : []);
+                    const fileChips = files.slice(0, 3).map(f => `<span class="overview-file-chip">${escapeHtml(pathBasename(f))}</span>`).join('');
+                    const timeObj = formatSessionDate(d.timestamp);
+                    const copyPayload = `${d.question}: ${d.answer}`;
+
+                    card.innerHTML = `
+                        <div class="overview-card-top">
+                            <span class="overview-cat-badge">${escapeHtml((d.contextType || 'decision').toUpperCase())}</span>
+                            <span class="overview-date">${timeObj ? escapeHtml(timeObj.relative) : ''}</span>
+                            <div class="overview-card-actions">
+                                <button class="overview-mini-btn btn-copy-mem" title="Copy memory for AI agent">Copy</button>
+                                <button class="overview-mini-btn btn-stage-mem" title="Stage in context cart">${pinnedNodeIds.has(node.id) ? 'Pinned' : 'Stage'}</button>
+                            </div>
+                        </div>
+                        <div class="overview-card-title">${escapeHtml(d.question || 'Decision')}</div>
+                        <div class="overview-card-body muted">${escapeHtml(d.answer || '')}</div>
+                        ${fileChips ? `<div class="overview-file-row">${fileChips}</div>` : ''}
+                    `;
+                    card.querySelector('.btn-copy-mem').addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        window.copyTextToAgent(copyPayload);
+                    });
+                    card.querySelector('.btn-stage-mem').addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        window.togglePinNode(node.id);
+                    });
+                    colCurated.appendChild(card);
                 });
-                colCardsFiles.appendChild(moreFilesDiv);
             }
         }
+    }
 
-        // 3. Column 3: Chronological Sessions
-        colCardsSessions.innerHTML = '';
-        const sessionNodes = rawNodes.filter(n => n.type === 'chat_session');
-        countSessions.innerText = sessionNodes.length;
-
-        if (sessionNodes.length === 0) {
-            colCardsSessions.innerHTML = `
-                <div class="deck-empty-state">
-                    <span class="deck-empty-icon">💬</span>
-                    <div>No active sessions found.</div>
-                </div>
-            `;
-        } else {
-            const displayedSessions = sessionNodes.slice(0, sessionDeckLimit);
-            displayedSessions.forEach((s) => {
-                const originalIndex = sessionNodes.indexOf(s);
-                const card = document.createElement('div');
-                card.className = 'deck-card session-card';
-                card.addEventListener('click', () => {
-                    selectNode(s);
-                    setView('timeline');
-                });
-
-                const memberCount = (s.details && s.details.stepCount !== undefined)
-                    ? s.details.stepCount
-                    : rawLinks.filter(l => l.source === s.id && l.type === 'session_member').length;
-                let title = (s.fullTitle || s.label || '').replace(/^💬\s*"/, '').replace(/"$/, '');
-                const proj = (s.details && s.details.project) || 'General';
-                const timeObj = formatSessionDate(s.details && s.details.timestamp);
-
-                card.innerHTML = `
-                    <div class="card-meta-row">
-                        <span class="session-project-pill" style="font-size: 8px; padding: 0 5px;">📁 ${escapeHtml(proj)}</span>
-                        <span class="session-number">${escapeHtml(s.label || ('Session ' + (sessionNodes.length - originalIndex)))}</span>
-                        <span class="session-steps-tag">${memberCount} steps</span>
-                    </div>
-                    <div class="session-title">${escapeHtml(title)}</div>
-                    ${timeObj ? `<div style="font-size: 9px; color: var(--text-muted); margin-top: 4px;" title="${escapeHtml(timeObj.exact)}">🕒 ${escapeHtml(timeObj.relative)}</div>` : ''}
-                `;
-                colCardsSessions.appendChild(card);
-            });
-
-            if (sessionNodes.length > sessionDeckLimit) {
-                const moreSessionsDiv = document.createElement('div');
-                moreSessionsDiv.style.textAlign = 'center';
-                moreSessionsDiv.style.padding = '6px 0';
-                moreSessionsDiv.innerHTML = `<button class="btn-action-ghost" id="btn-load-more-sessions" style="width: 100%; font-size: 10px; padding: 5px;">Show Earlier Sessions (${sessionNodes.length - sessionDeckLimit} remaining)</button>`;
-                moreSessionsDiv.querySelector('#btn-load-more-sessions').addEventListener('click', () => {
-                    sessionDeckLimit += 20;
-                    renderBoard();
-                });
-                colCardsSessions.appendChild(moreSessionsDiv);
-            }
+    window.copyTextToAgent = function(text) {
+        if (vscode) {
+            vscode.postMessage({ type: 'copyClipboard', text });
+            showToast('Copied to clipboard', '📋');
         }
+    };
 
-        // 4. Column 4: Context Cart (Active Working Set)
-        colCardsCart.innerHTML = '';
-        const cartNodes = rawNodes.filter(n => pinnedNodeIds.has(n.id));
-        countCart.innerText = cartNodes.length;
+    const btnQuickCopyCtx = document.getElementById('btn-quick-copy-context');
+    if (btnQuickCopyCtx) {
+        btnQuickCopyCtx.addEventListener('click', () => {
+            if (vscode) vscode.postMessage({ type: 'copyScopedContext' });
+        });
+    }
 
-        if (cartNodes.length === 0) {
-            colCardsCart.innerHTML = `
-                <div class="deck-empty-state">
-                    <span class="deck-empty-icon">📌</span>
-                    <div>Context Cart is empty.</div>
-                    <div class="deck-empty-hint">Pin items across Canvas or Timeline to stage them for instant AI injection.</div>
-                </div>
-            `;
-        } else {
-            cartNodes.forEach(node => {
-                const card = document.createElement('div');
-                card.className = 'deck-card';
-                card.addEventListener('click', () => selectNode(node));
-
-                card.innerHTML = `
-                    <div class="card-meta-row">
-                        <span class="step-pill">${escapeHtml(node.label)}</span>
-                        <button class="revoke-btn" onclick="event.stopPropagation(); window.togglePinNode('${node.id}')">
-                            Remove
-                        </button>
-                    </div>
-                    <div style="font-size: 11px; color: var(--text-primary); margin-top: 3px; line-height: 1.35;">${escapeHtml(node.details ? node.details.question : '')}</div>
-                `;
-                colCardsCart.appendChild(card);
-            });
-        }
+    const btnQuickConnectMcp = document.getElementById('btn-quick-connect-mcp');
+    if (btnQuickConnectMcp) {
+        btnQuickConnectMcp.addEventListener('click', () => {
+            if (vscode) vscode.postMessage({ type: 'connectAiTools' });
+        });
     }
 
     window.revokeInvariant = function(id) {
@@ -1397,7 +1349,7 @@
             showToast('Unstaged item from cart', '📌');
         } else {
             pinnedNodeIds.add(id);
-            showToast('Staged item to context cart', '⚡');
+            showToast('Staged item to context cart');
         }
         updateCartUI();
         draw();
@@ -1410,7 +1362,7 @@
     function triggerRehydrate() {
         if (vscode) {
             vscode.postMessage({ type: 'rehydrateAgent' });
-            showToast('Compiling .memlite_context.md capsule...', '⚡');
+            showToast('Compiling .memlite_context.md capsule...');
         }
     }
 
@@ -1469,29 +1421,29 @@
 
     // View Switching
     function setView(viewName) {
-        currentView = viewName;
-        tabGraph.classList.toggle('active', viewName === 'graph');
-        tabTimeline.classList.toggle('active', viewName === 'timeline');
-        tabBoard.classList.toggle('active', viewName === 'board');
+        currentView = viewName === 'graph' && !viewGraph ? 'board' : viewName;
+        if (tabGraph) tabGraph.classList.toggle('active', currentView === 'graph');
+        tabTimeline.classList.toggle('active', currentView === 'timeline');
+        tabBoard.classList.toggle('active', currentView === 'board');
 
-        tabGraph.setAttribute('aria-selected', viewName === 'graph');
-        tabTimeline.setAttribute('aria-selected', viewName === 'timeline');
-        tabBoard.setAttribute('aria-selected', viewName === 'board');
+        if (tabGraph) tabGraph.setAttribute('aria-selected', currentView === 'graph');
+        tabTimeline.setAttribute('aria-selected', currentView === 'timeline');
+        tabBoard.setAttribute('aria-selected', currentView === 'board');
 
-        viewGraph.classList.toggle('active', viewName === 'graph');
-        viewTimeline.classList.toggle('active', viewName === 'timeline');
-        viewBoard.classList.toggle('active', viewName === 'board');
+        if (viewGraph) viewGraph.classList.toggle('active', currentView === 'graph');
+        viewTimeline.classList.toggle('active', currentView === 'timeline');
+        viewBoard.classList.toggle('active', currentView === 'board');
 
-        if (viewName === 'graph') {
+        if (currentView === 'graph') {
             resizeCanvas();
-        } else if (viewName === 'timeline') {
+        } else if (currentView === 'timeline') {
             renderTimeline();
-        } else if (viewName === 'board') {
+        } else if (currentView === 'board') {
             renderBoard();
         }
     }
 
-    tabGraph.addEventListener('click', () => setView('graph'));
+    if (tabGraph) tabGraph.addEventListener('click', () => setView('graph'));
     tabTimeline.addEventListener('click', () => setView('timeline'));
     tabBoard.addEventListener('click', () => setView('board'));
 

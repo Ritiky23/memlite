@@ -102,7 +102,7 @@ export class MemoryGraphWebviewProvider implements vscode.WebviewViewProvider {
                         fs.writeFileSync(contextPath, capsule, 'utf8');
                         const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(contextPath));
                         await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside, false);
-                        await stageContextToChat(capsule, "⚡ MemLite");
+                        await stageContextToChat(capsule, "MemLite");
                     } catch (e) {
                         vscode.window.showErrorMessage(`MemLite: Failed to write context capsule: ${e}`);
                     }
@@ -112,6 +112,12 @@ export class MemoryGraphWebviewProvider implements vscode.WebviewViewProvider {
                     break;
                 case 'pruneForeign':
                     await vscode.commands.executeCommand('memlite.pruneForeignMemories');
+                    break;
+                case 'copyScopedContext':
+                    await vscode.commands.executeCommand('memlite.copyScopedContext');
+                    break;
+                case 'connectAiTools':
+                    await vscode.commands.executeCommand('memlite.connectAiTools');
                     break;
                 case 'openFile':
                     if (message.filePath) {

@@ -2,6 +2,13 @@
 
 All notable changes to the **MemLite** extension are documented in this file.
 
+## [2.5.3] - 2026-12-27
+
+### Clean Monochrome Overview & Curated Memory Fixes
+- **Removed Canvas Tab**: Streamlined the MemLite webview to two focused tabs (**Overview** and **Timeline**), removing the unused Canvas mind-map view (`media/graph.html`) and guarding all canvas bindings in `media/graph.js`.
+- **Single-Column Monochrome UI**: Replaced the cramped 4-column kanban with a spacious, emoji-free monochrome **Overview** (`Active Invariants`, workspace-scoped `Curated Memories`, and Quick Actions: `Copy Context (Alt+Shift+M)` and `Connect AI Tools`), removing lightning/sparkle icons across the extension.
+- **Curated Memory Protection & Sorting (`database.ts`, `graph.js`)**: Protected curated memory project tags from being overwritten in `sanitizeDatabase()` / `getGraphData()`, excluded raw `auto-log` noise from the curated list, sorted curated memories newest-first, and fixed inline copy button rendering.
+
 ## [2.5.2] - 2026-12-27
 
 ### 🐛 Cleaner Project Isolation & Decision Tagging

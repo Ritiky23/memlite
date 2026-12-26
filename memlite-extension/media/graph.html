@@ -25,25 +25,11 @@
 
                 <!-- View Switcher Tabs -->
                 <div class="view-switchers" role="tablist">
-                    <button id="tab-board" class="tab-btn active" role="tab" aria-selected="true" title="AI Agent Context Recovery Deck">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/>
-                            <rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/>
-                        </svg>
-                        <span>Recovery Deck</span>
+                    <button id="tab-board" class="tab-btn active" role="tab" aria-selected="true" title="Active Invariants and Curated Memories">
+                        <span>Overview</span>
                     </button>
                     <button id="tab-timeline" class="tab-btn" role="tab" aria-selected="false" title="Chronological Session Stream">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
-                        </svg>
                         <span>Timeline</span>
-                    </button>
-                    <button id="tab-graph" class="tab-btn" role="tab" aria-selected="false" title="Causal Knowledge Canvas">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
-                            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
-                        </svg>
-                        <span>Canvas</span>
                     </button>
                 </div>
             </div>
@@ -62,9 +48,6 @@
 
                 <!-- Primary Action: Rehydrate Agent -->
                 <button id="btn-rehydrate-header" class="btn-action-primary" title="Instantly compile Tier 0-2 context into .memlite_context.md for AI Agent">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
-                    </svg>
                     <span>Rehydrate Agent</span>
                 </button>
 
@@ -88,74 +71,44 @@
             </div>
         </header>
 
-        <!-- VIEW 1: Context Recovery Deck View (Default Active) -->
+        <!-- VIEW 1: Clean Single-Column Rules & Memory Overview -->
         <main id="view-board" class="view-panel active">
-            <div class="board-container">
-                <!-- Column 1: Tier 0 Invariants & Rules -->
-                <div class="board-column col-invariants" data-deck-col="invariants">
-                    <div class="column-header">
-                        <div class="column-title-group">
+            <div class="overview-container">
+                <!-- Quick Actions -->
+                <section class="overview-actions">
+                    <button id="btn-quick-copy-context" class="overview-action-btn primary" title="Copy scoped context for the current file and cursor symbol (Alt+Shift+M)">
+                        Copy Context <span class="action-hint">Alt+Shift+M</span>
+                    </button>
+                    <button id="btn-quick-connect-mcp" class="overview-action-btn" title="Auto-connect Cursor, Antigravity, Claude Code, and Windsurf">
+                        Connect AI Tools
+                    </button>
+                </section>
+
+                <!-- Active Invariants -->
+                <section class="overview-section">
+                    <div class="overview-section-head">
+                        <div class="overview-title-row">
                             <span class="column-accent-dot accent-invariants"></span>
-                            <span class="column-icon">🔒</span>
-                            <div class="column-header-text">
-                                <span class="column-tier">Tier 0</span>
-                                <span class="column-title">Invariants & Rules</span>
-                            </div>
+                            <h2>Active Invariants</h2>
                             <span class="column-count" id="count-invariants">0</span>
                         </div>
-                        <button id="btn-add-invariant-col" class="action-btn-mini btn-add-rule" title="Register an unalterable Tier 0 rule">+ Rule</button>
+                        <button id="btn-add-invariant-col" class="action-btn-mini btn-add-rule" title="Register an active rule or negative constraint">+ Add Rule</button>
                     </div>
-                    <div class="column-cards" id="col-cards-invariants"></div>
-                </div>
+                    <div class="overview-list" id="col-cards-invariants"></div>
+                </section>
 
-                <!-- Column 2: Tier 1 & 2 Causal File Timeline -->
-                <div class="board-column col-files" data-deck-col="files">
-                    <div class="column-header">
-                        <div class="column-title-group">
+                <!-- Curated Memories (active workspace) -->
+                <section class="overview-section">
+                    <div class="overview-section-head">
+                        <div class="overview-title-row">
                             <span class="column-accent-dot accent-files"></span>
-                            <span class="column-icon">🛠️</span>
-                            <div class="column-header-text">
-                                <span class="column-tier">Tier 1 & 2</span>
-                                <span class="column-title">Causal File Timeline</span>
-                            </div>
-                            <span class="column-count" id="count-files">0</span>
+                            <h2>Curated Memories</h2>
+                            <span class="column-count" id="count-curated">0</span>
                         </div>
+                        <span class="overview-scope-pill" id="overview-project-badge">This Repo</span>
                     </div>
-                    <div class="column-cards" id="col-cards-files"></div>
-                </div>
-
-                <!-- Column 3: Chronological Sessions -->
-                <div class="board-column col-sessions" data-deck-col="sessions">
-                    <div class="column-header">
-                        <div class="column-title-group">
-                            <span class="column-accent-dot accent-sessions"></span>
-                            <span class="column-icon">💬</span>
-                            <div class="column-header-text">
-                                <span class="column-tier">Context</span>
-                                <span class="column-title">Session Threads</span>
-                            </div>
-                            <span class="column-count" id="count-sessions">0</span>
-                        </div>
-                    </div>
-                    <div class="column-cards" id="col-cards-sessions"></div>
-                </div>
-
-                <!-- Column 4: Context Cart (Active Working Set) -->
-                <div class="board-column col-cart" data-deck-col="cart">
-                    <div class="column-header">
-                        <div class="column-title-group">
-                            <span class="column-accent-dot accent-cart"></span>
-                            <span class="column-icon">📌</span>
-                            <div class="column-header-text">
-                                <span class="column-tier">Active Set</span>
-                                <span class="column-title">Staged Context</span>
-                            </div>
-                            <span class="column-count" id="count-cart">0</span>
-                        </div>
-                        <button id="btn-rehydrate-col" class="action-btn-mini primary btn-inject" title="Generate .memlite_context.md">⚡ Inject</button>
-                    </div>
-                    <div class="column-cards" id="col-cards-cart"></div>
-                </div>
+                    <div class="overview-list" id="col-cards-curated"></div>
+                </section>
             </div>
         </main>
 
@@ -164,12 +117,12 @@
             <div class="timeline-container">
                 <div class="timeline-toolbar glass-panel">
                     <div class="timeline-toolbar-left">
-                        <span class="timeline-toolbar-title">💬 Session Threads</span>
+                        <span class="timeline-toolbar-title">Session Threads</span>
                         <span id="timeline-session-counter" class="timeline-toolbar-badge">0 sessions</span>
                     </div>
                     <div class="timeline-toolbar-actions">
                         <select id="timeline-project-filter" class="timeline-select-filter" title="Filter sessions by project">
-                            <option value="ALL">📁 All Projects</option>
+                            <option value="ALL">All Projects</option>
                         </select>
                         <button id="btn-timeline-expand-all" class="timeline-tool-btn" title="Expand all sessions">Expand All</button>
                         <button id="btn-timeline-collapse-all" class="timeline-tool-btn" title="Collapse all sessions">Collapse All</button>
@@ -177,25 +130,6 @@
                 </div>
                 <div id="timeline-stream" class="timeline-stream">
                     <!-- Timeline cards injected dynamically -->
-                </div>
-            </div>
-        </main>
-
-        <!-- VIEW 3: Canvas Mind Map -->
-        <main id="view-graph" class="view-panel">
-            <div id="canvas-container">
-                <canvas id="graph-canvas"></canvas>
-                
-                <!-- Canvas Floating Controls -->
-                <div class="canvas-controls glass-panel">
-                    <button id="btn-zoom-in" class="ctrl-btn" title="Zoom In">+</button>
-                    <button id="btn-zoom-out" class="ctrl-btn" title="Zoom Out">−</button>
-                    <button id="btn-fit-screen" class="ctrl-btn" title="Fit to Screen">⛶</button>
-                    <button id="btn-reset-view" class="ctrl-btn" title="Reset Camera">↺</button>
-                </div>
-
-                <div class="instruction-overlay glass-panel">
-                    <span>Click node to inspect · Drag to pan · Scroll to zoom</span>
                 </div>
             </div>
         </main>
@@ -292,9 +226,6 @@
                             <span>Copy Capsule</span>
                         </button>
                         <button id="btn-sync-workspace" class="action-btn cart-action-primary" title="Write compiled context to workspace">
-                            <svg class="btn-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
-                            </svg>
                             <span>Rehydrate Agent (.memlite_context.md)</span>
                         </button>
                     </div>

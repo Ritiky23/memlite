@@ -285,7 +285,7 @@ export function activate(context: vscode.ExtensionContext) {
                             fs.writeFileSync(contextPath, capsule, 'utf8');
                             const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(contextPath));
                             await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside, false);
-                            await stageContextToChat(capsule, "⚡ MemLite");
+                            await stageContextToChat(capsule, "MemLite");
                         } catch (e) {
                             vscode.window.showErrorMessage(`MemLite: Failed to write context capsule: ${e}`);
                         }
@@ -484,7 +484,7 @@ export function activate(context: vscode.ExtensionContext) {
     // Status Bar shortcut for 1-click scoped context injection
     const statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
     statusBarItem.command = 'memlite.copyScopedContext';
-    statusBarItem.text = '$(sparkle) MemLite Context';
+    statusBarItem.text = 'MemLite Context';
     statusBarItem.tooltip = 'Copy scoped MemLite context for current file & symbol (Alt+Shift+M)';
     statusBarItem.show();
     context.subscriptions.push(statusBarItem);

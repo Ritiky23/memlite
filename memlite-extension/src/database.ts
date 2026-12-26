@@ -306,6 +306,9 @@ export class MemoryDatabase {
                 }
             }
 
+            const isCurated = Array.isArray(n.tags) && n.tags.includes('curated') && !n.tags.includes('auto-log');
+            if (isCurated) return; // Never overwrite explicit project on LLM-curated memories
+
             const cId = n.conversationId || 'unknown';
             if (!convGroups[cId]) convGroups[cId] = [];
             convGroups[cId].push(n);
@@ -1272,7 +1275,8 @@ export class MemoryDatabase {
             }
 
             group.forEach(n => {
-                n.project = project;
+                const isCurated = Array.isArray(n.tags) && n.tags.includes('curated') && !n.tags.includes('auto-log');
+                if (!isCurated) n.project = project;
             });
             const latestTimestamp = group.reduce((max, n) => (n.timestamp && n.timestamp > max) ? n.timestamp : max, firstNode.timestamp || '');
             const sessionNum = sortedConvIds.length - chatIndex;
