@@ -10,6 +10,7 @@ import { connectAiToolsCommand } from './mcpConnector';
 import { copyScopedContextCommand } from './scopedContext';
 import { PythonBridgeClient } from './pythonBridge';
 import { curateMemoryCommand } from './curator';
+import { MemLiteInvariantDiagnostics, MemLiteInvariantCodeActionProvider } from './invariantDiagnostics';
 
 let watcher: TranscriptWatcher | null = null;
 let activePanel: vscode.WebviewPanel | undefined = undefined;
@@ -108,6 +109,25 @@ export function activate(context: vscode.ExtensionContext) {
     const hoverProvider = new MemLiteHoverProvider(db);
     context.subscriptions.push(
         vscode.languages.registerHoverProvider(supportedLanguages, hoverProvider)
+    );
+
+    // Live Invariant Squiggles ("ESLint for AI Code")
+    const invariantDiagnostics = new MemLiteInvariantDiagnostics(db);
+    context.subscriptions.push(invariantDiagnostics);
+    context.subscriptions.push(
+        vscode.languages.registerCodeActionsProvider(
+            supportedLanguages,
+            new MemLiteInvariantCodeActionProvider(),
+            { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }
+        )
+    );
+    context.subscriptions.push(
+        vscode.commands.registerCommand('memlite.copyDiagnosticInvariant', async (message: string) => {
+            await stageContextToChat(
+                `Please fix this violation:\n${message}`,
+                '🔒 MemLite Invariant'
+            );
+        })
     );
 
     // Command to inspect why a symbol exists and view all linked decisions

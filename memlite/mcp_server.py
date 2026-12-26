@@ -60,8 +60,10 @@ class MemLiteMCPServer:
             else:
                 db_data["invariants"].append(rule_dict)
 
-            with open(db_json_path, "w", encoding="utf-8") as f:
-                json.dump(db_data, f, indent=2)
+            tmp_path = f"{db_json_path}.inv.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(db_data, f, separators=(",", ":"))
+            os.replace(tmp_path, db_json_path)
         except Exception as e:
             logger.warning(f"Could not sync invariant to memlite_db.json: {e}")
 
@@ -107,7 +109,7 @@ class MemLiteMCPServer:
 
             tmp_path = f"{db_json_path}.mcp.tmp"
             with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(db_data, f, indent=2)
+                json.dump(db_data, f, separators=(",", ":"))
             os.replace(tmp_path, db_json_path)
         except Exception as e:
             logger.warning(f"Could not sync curated memory to memlite_db.json: {e}")

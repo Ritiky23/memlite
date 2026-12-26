@@ -26,8 +26,9 @@ class SQLiteStorage:
     @contextmanager
     def _conn(self):
         """Thread-safe context manager for SQLite connection."""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=5.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
         try:
             yield conn
             conn.commit()
@@ -40,6 +41,8 @@ class SQLiteStorage:
     def create_table(self):
         """Create memories table, relations table, and FTS5 search index if they do not exist."""
         with self._conn() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             # 1. Main memories table
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS memories (

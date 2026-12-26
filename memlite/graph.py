@@ -72,13 +72,14 @@ class CognitiveGraphEngine:
                 )
                 new_relations.append(rel)
 
-        # 2. Universal Anchor Linking (ENTITY)
+        # 2. Universal Anchor Linking (ENTITY) — capped to top 5 strongest matches to prevent O(N^2) edge explosion
         if new_item.anchors:
             new_who = set(w.lower() for w in new_item.anchors.who)
             new_where = set(w.lower() for w in new_item.anchors.where)
             new_when = set(w.lower() for w in new_item.anchors.when)
             new_what = set(w.lower() for w in new_item.anchors.what)
 
+            entity_candidates: List[Tuple[MemoryItem, int, Dict[str, List[str]]]] = []
             for target in existing_active:
                 if not target.anchors:
                     continue
@@ -96,21 +97,25 @@ class CognitiveGraphEngine:
                         "shared_when": list(shared_when),
                         "shared_what": list(shared_what),
                     }
-                    confidence = min(1.0, 0.7 + 0.1 * total_shared)
-                    rel = MemoryRelation(
-                        id=str(uuid.uuid4()),
-                        user_id=new_item.user_id,
-                        source_id=new_item.id,
-                        target_id=target.id,
-                        relation_type=RelationType.ENTITY,
-                        weight=float(round(confidence, 3)),
-                        confidence=float(round(confidence, 3)),
-                        created_at=now,
-                        last_activated_at=now,
-                        activation_count=1,
-                        metadata=shared_details
-                    )
-                    new_relations.append(rel)
+                    entity_candidates.append((target, total_shared, shared_details))
+
+            entity_candidates.sort(key=lambda x: x[1], reverse=True)
+            for target, total_shared, shared_details in entity_candidates[:5]:
+                confidence = min(1.0, 0.7 + 0.1 * total_shared)
+                rel = MemoryRelation(
+                    id=str(uuid.uuid4()),
+                    user_id=new_item.user_id,
+                    source_id=new_item.id,
+                    target_id=target.id,
+                    relation_type=RelationType.ENTITY,
+                    weight=float(round(confidence, 3)),
+                    confidence=float(round(confidence, 3)),
+                    created_at=now,
+                    last_activated_at=now,
+                    activation_count=1,
+                    metadata=shared_details
+                )
+                new_relations.append(rel)
 
         # 3. Session & Chronology Linking (PRECEDES / TEMPORAL)
         if new_item.session_id:

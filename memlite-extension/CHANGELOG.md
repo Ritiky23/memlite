@@ -2,6 +2,18 @@
 
 All notable changes to the **MemLite** extension are documented in this file.
 
+## [2.5.0] - 2026-12-26
+
+### 🔒 Live Invariant Squiggles ("ESLint for AI Code")
+- **Real-Time Violation Diagnostics**: Added `MemLiteInvariantDiagnostics` (`src/invariantDiagnostics.ts`) using VS Code's native `DiagnosticCollection` to underline active `NEGATIVE_CONSTRAINT` violations directly in the editor and Problems panel.
+- **Explicit & Inferred Matching**: Supports optional `pattern` regex/substring rules on `InvariantItem` and auto-infers common phrases (`never use <X>`, `avoid <X>`, `ban <X>`) with ecosystem aliases (e.g. `pytorch` catches `import torch`).
+- **1-Click AI Quick Fix**: Added `MemLiteInvariantCodeActionProvider` lightbulb action (`Copy MemLite Invariant for AI Agent`) to stage the violation straight into chat + clipboard.
+
+### ⚡ Database Stability & Performance
+- **SQLite WAL Mode**: Enabled `PRAGMA journal_mode=WAL`, `PRAGMA synchronous=NORMAL`, and `busy_timeout=5000` in `memlite/storage.py` to prevent concurrent write locks between `bridge.py` and `mcp_server.py`.
+- **Capped Graph Auto-Linking**: Limited `ENTITY` anchor links in `memlite/graph.py` to the top 5 strongest matches per memory to prevent quadratic edge growth.
+- **Compact Atomic JSON Sync**: Switched `memlite_db.json` sync writes in `memlite/mcp_server.py` from `indent=2` to compact JSON with atomic temp-file replacement.
+
 ## [2.4.0] - 2026-12-17
 
 ### 🧠 Unified SQLite + Cognitive Graph Bridge (`memlite.db`)

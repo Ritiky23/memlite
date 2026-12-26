@@ -8,6 +8,7 @@ export interface InvariantItem {
     ruleType: "NEGATIVE_CONSTRAINT" | "ARCHITECTURAL_DECISION" | "PREFERENCE";
     content: string;
     scope: string; // "global" | "file:<path>"
+    pattern?: string; // Optional explicit regex/substring pattern for live editor diagnostics
     status: "ACTIVE" | "SUPERSEDED" | "REVOKED";
     supersededBy?: string;
     revokedReason?: string;
