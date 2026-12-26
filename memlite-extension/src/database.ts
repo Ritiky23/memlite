@@ -706,12 +706,16 @@ export class MemoryDatabase {
         const cappedQuestion = question && question.length > 1000 ? question.substring(0, 1000) : question;
         const cappedAnswer = answer && answer.length > 3000 ? answer.substring(0, 3000) + "\n... [truncated for memory efficiency]" : answer;
 
+        const safeTimestamp = (recordTimestamp && !Number.isNaN(Date.parse(recordTimestamp)))
+            ? new Date(Date.parse(recordTimestamp)).toISOString()
+            : new Date().toISOString();
+
         const id = crypto.randomUUID();
         const newNode: MemoryNode = {
             id,
             question: cappedQuestion,
             answer: cappedAnswer,
-            timestamp: recordTimestamp || new Date().toISOString(),
+            timestamp: safeTimestamp,
             project: project || "Default Project",
             fileRef,
             filesTouched: filesTouched || [],
@@ -725,22 +729,26 @@ export class MemoryDatabase {
         this.data.nodes.push(newNode);
         this.idNodeMap.set(id, newNode);
 
-        // Bound nodes to max 1000 items to prevent unbounded database growth
-        if (this.data.nodes.length > 1000) {
-            const removed = this.data.nodes.splice(0, this.data.nodes.length - 1000);
-            removed.forEach(r => {
-                this.idNodeMap.delete(r.id);
-                if (r.symbols) {
-                    r.symbols.forEach(s => {
-                        const list = this.symbolNodesMap.get(s);
-                        if (list) {
-                            const filtered = list.filter(item => item.id !== r.id);
-                            if (filtered.length > 0) this.symbolNodesMap.set(s, filtered);
-                            else this.symbolNodesMap.delete(s);
-                        }
-                    });
-                }
-            });
+        // Bound nodes to max 1000 items, never evicting curated memories before raw auto-log items
+        while (this.data.nodes.length > 1000) {
+            let evictIdx = this.data.nodes.findIndex(n => !(n.tags && n.tags.includes('curated')) && n.contextType === 'discussion');
+            if (evictIdx === -1) {
+                evictIdx = this.data.nodes.findIndex(n => !(n.tags && n.tags.includes('curated')));
+            }
+            if (evictIdx === -1) break; // Preserve curated memories even if > 1000
+
+            const [r] = this.data.nodes.splice(evictIdx, 1);
+            this.idNodeMap.delete(r.id);
+            if (r.symbols) {
+                r.symbols.forEach(s => {
+                    const list = this.symbolNodesMap.get(s);
+                    if (list) {
+                        const filtered = list.filter(item => item.id !== r.id);
+                        if (filtered.length > 0) this.symbolNodesMap.set(s, filtered);
+                        else this.symbolNodesMap.delete(s);
+                    }
+                });
+            }
         }
 
         if (symbols && symbols.length > 0) {

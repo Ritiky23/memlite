@@ -2,6 +2,13 @@
 
 All notable changes to the **MemLite** extension are documented in this file.
 
+## [2.5.1] - 2026-12-27
+
+### 🐛 Critical Fixes: Live Antigravity Watching & Curated Memory Protection
+- **Fixed Missing Recent Sessions (`watcher.ts`)**: Added `~/.gemini/antigravity/brain` alongside the legacy `~/.gemini/antigravity-ide/brain` directory so all current Antigravity conversations are watched and indexed in real time.
+- **Protected Curated Memories (`database.ts`)**: Updated the 1,000-node cap to evict raw `discussion` / non-curated items first and never delete `curated` memories.
+- **Normalized Invalid Timestamps (`database.ts`)**: Prevented malformed Cursor timestamp strings (e.g. `"Wednesday,"`) from corrupting chronological sorting in the Timeline.
+
 ## [2.5.0] - 2026-12-26
 
 ### 🔒 Live Invariant Squiggles ("ESLint for AI Code")

@@ -11,7 +11,7 @@ export class TranscriptWatcher {
     private db: MemoryDatabase;
     private workspaceRoot?: string;
     private pythonBridge?: PythonBridgeClient;
-    private brainPath: string;
+    private brainPaths: string[];
     private cursorProjectsPath: string;
     private watchers: Map<string, fs.FSWatcher> = new Map();
     private processedLogs: Map<string, number> = new Map(); // filepath -> last processed line count
@@ -23,7 +23,10 @@ export class TranscriptWatcher {
         this.workspaceRoot = workspaceRoot;
         this.pythonBridge = pythonBridge;
         const homeDir = os.homedir() || process.env.USERPROFILE || process.env.HOME || '';
-        this.brainPath = path.join(homeDir, '.gemini', 'antigravity-ide', 'brain');
+        this.brainPaths = [
+            path.join(homeDir, '.gemini', 'antigravity', 'brain'),
+            path.join(homeDir, '.gemini', 'antigravity-ide', 'brain')
+        ];
         this.cursorProjectsPath = path.join(homeDir, '.cursor', 'projects');
     }
 
@@ -38,10 +41,12 @@ export class TranscriptWatcher {
     }
 
     private startWatching() {
-        // 1. Antigravity Brain Watcher
-        this.setupWatcher('antigravity', this.brainPath, (filename) => {
-            const normName = filename.replace(/\\/g, '/');
-            return normName.endsWith('transcript.jsonl');
+        // 1. Antigravity Brain Watchers (both modern ~/.gemini/antigravity/brain and legacy antigravity-ide/brain)
+        this.brainPaths.forEach((bPath, idx) => {
+            this.setupWatcher(`antigravity-${idx}`, bPath, (filename) => {
+                const normName = filename.replace(/\\/g, '/');
+                return normName.endsWith('transcript.jsonl');
+            });
         });
 
         // 2. Cursor Projects Watcher
@@ -88,12 +93,13 @@ export class TranscriptWatcher {
         try {
             const candidateFiles: { filePath: string; mtime: number }[] = [];
 
-            // 1. Scan Antigravity transcripts
-            if (fs.existsSync(this.brainPath)) {
+            // 1. Scan Antigravity transcripts across both modern & legacy brain directories
+            for (const bPath of this.brainPaths) {
+                if (!fs.existsSync(bPath)) continue;
                 try {
-                    const convDirs = fs.readdirSync(this.brainPath, { withFileTypes: true })
+                    const convDirs = fs.readdirSync(bPath, { withFileTypes: true })
                         .filter(d => d.isDirectory())
-                        .map(d => path.join(this.brainPath, d.name));
+                        .map(d => path.join(bPath, d.name));
 
                     for (const cDir of convDirs) {
                         const possible = [
