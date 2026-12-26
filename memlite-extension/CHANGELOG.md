@@ -2,6 +2,12 @@
 
 All notable changes to the **MemLite** extension are documented in this file.
 
+## [2.5.2] - 2026-12-27
+
+### 🐛 Cleaner Project Isolation & Decision Tagging
+- **Stopped Cross-Project Pollution (`watcher.ts`)**: Historical/background chats with no workspace file paths now stay in `General` instead of being mislabeled as whichever IDE window happened to be focused during startup scan.
+- **Tighter `Decision` Classification (`watcher.ts`)**: Auto-detected `decision` tags now require actual touched files, preventing generic Q&A or GitHub issue summaries mentioning `"root cause"` from being promoted as code decisions.
+
 ## [2.5.1] - 2026-12-27
 
 ### 🐛 Critical Fixes: Live Antigravity Watching & Curated Memory Protection

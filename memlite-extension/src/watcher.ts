@@ -308,7 +308,9 @@ export class TranscriptWatcher {
 
                     if (existingCached && existingCached !== 'General' && existingCached !== 'Default Project') {
                         detectedProject = existingCached;
-                    } else if (isFocused && localProj !== 'General') {
+                    } else if (isLive && isFocused && localProj !== 'General') {
+                        // Only assign the focused workspace to live turns with no path signal;
+                        // historical/background chats without workspace paths belong in General.
                         detectedProject = localProj;
                     } else {
                         detectedProject = 'General';
@@ -349,8 +351,9 @@ export class TranscriptWatcher {
                     ? this.detectProjectName([], turn.toolCalls, detectedProject)
                     : detectedProject;
 
-                const isDecision = /\b(?:workaround|safeguard|fallback|root cause|silently drops|silently fails|decided to|never use|must not|invariant|gotcha)\b/i.test(turn.question + " " + fullAnswer);
-                const contextType = isDecision ? "decision" : (toolInfo.filesTouched.length > 0 ? "code_change" : "discussion");
+                const hasCodeContext = toolInfo.filesTouched.length > 0;
+                const isDecision = hasCodeContext && /\b(?:workaround|safeguard|fallback|root cause|silently drops|silently fails|decided to|never use|must not|invariant|gotcha)\b/i.test(turn.question + " " + fullAnswer);
+                const contextType = isDecision ? "decision" : (hasCodeContext ? "code_change" : "discussion");
 
                 const result = this.db.upsertRecord(
                     turn.question,
