@@ -1,11 +1,12 @@
 # MemLite - Local AI Memory & Context Recovery Hub
 
-[![Version](https://img.shields.io/badge/version-2.0.0-18181b.svg?style=flat-square)](https://github.com/Ritiky23/memlite)
-[![Open VSX](https://img.shields.io/badge/Open%20VSX-v2.0.0-18181b.svg?style=flat-square)](https://open-vsx.org/extension/memlite/memlite-extension)
+[![Website](https://img.shields.io/badge/website-memlite.dev-0284c7.svg?style=flat-square)](https://memlite.dev)
+[![Version](https://img.shields.io/badge/version-2.5.0-18181b.svg?style=flat-square)](https://github.com/Ritiky23/memlite)
+[![Open VSX](https://img.shields.io/badge/Open%20VSX-v2.5.0-18181b.svg?style=flat-square)](https://open-vsx.org/extension/memlite/memlite-extension)
 [![License: MIT](https://img.shields.io/badge/license-MIT-18181b.svg?style=flat-square)](#license)
 [![Storage](https://img.shields.io/badge/storage-local--first-18181b.svg?style=flat-square)](#privacy--architecture)
 
-Local memory engine and context recovery system for AI applications and coding assistants.
+**[memlite.dev](https://memlite.dev)** · Local memory engine, live invariant squiggles, and context recovery system for AI coding assistants.
 
 MemLite provides long-term memory for LLM agents and assistants using SQLite (FTS5 BM25) and FAISS/FastEmbed for dense vector search. It features an **MCP Server**, an **Async Engine**, a **Developer CLI**, and an **IDE Extension** that compiles deterministic **Tiered Context Recovery Capsules** to prevent agent context rot.
 

@@ -1,10 +1,11 @@
 # MemLite
 
-[![Version](https://img.shields.io/badge/version-2.0.0-18181b.svg?style=flat-square)](https://open-vsx.org/extension/memlite/memlite-extension)
+[![Website](https://img.shields.io/badge/website-memlite.dev-0284c7.svg?style=flat-square)](https://memlite.dev)
+[![Version](https://img.shields.io/badge/version-2.5.0-18181b.svg?style=flat-square)](https://open-vsx.org/extension/memlite/memlite-extension)
 [![License: MIT](https://img.shields.io/badge/license-MIT-18181b.svg?style=flat-square)](https://opensource.org/licenses/MIT)
 [![Storage](https://img.shields.io/badge/storage-local--first-18181b.svg?style=flat-square)](#privacy--architecture)
 
-Local memory engine and context recovery system for IDE chat assistants.
+**[memlite.dev](https://memlite.dev)** · Local memory engine, live invariant squiggles, and context recovery system for IDE chat assistants.
 
 MemLite tracks conversations, file modifications, and agent executions locally in SQLite. It compiles structured **Tiered Context Recovery Capsules** to restore agent state across sessions without context drift or token waste.
 

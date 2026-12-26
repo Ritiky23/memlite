@@ -4,6 +4,7 @@
     "description": "Offline-first memory engine and tiered context recovery system for AI coding assistants.",
     "version": "2.5.0",
     "publisher": "memlite",
+    "homepage": "https://memlite.dev",
     "icon": "media/logo.png",
 
     "repository": {
