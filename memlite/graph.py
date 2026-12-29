@@ -1,3 +1,4 @@
+import json
 import uuid
 from typing import List, Dict, Tuple, Optional, Any, Set
 from datetime import datetime
@@ -23,6 +24,39 @@ class CognitiveGraphEngine:
 
     def __init__(self, storage):
         self.storage = storage
+
+    _REF_IDENTITY_KEYS = ("source_id", "record_id", "decision_id", "doc_id", "adr_id", "id", "slug")
+
+    @classmethod
+    def _extract_identifier_values(cls, item: MemoryItem) -> List[str]:
+        """Extract specific identifier strings (e.g. 'org/adr/0019', 'RFC-042') for cross-reference linking."""
+        values: List[str] = []
+
+        def _maybe_add(val) -> None:
+            if val is None:
+                return
+            s = str(val).strip()
+            if len(s) < 5:
+                return
+            # Require structural punctuation or digits so plain prose words don't false-link
+            if any(ch in s for ch in "/-_") or any(ch.isdigit() for ch in s):
+                values.append(s)
+
+        meta = item.metadata or {}
+        for k in cls._REF_IDENTITY_KEYS:
+            _maybe_add(meta.get(k))
+
+        text = (item.content or "").strip()
+        if text.startswith("{") and text.endswith("}"):
+            try:
+                parsed = json.loads(text)
+            except (ValueError, TypeError):
+                parsed = None
+            if isinstance(parsed, dict):
+                for k in cls._REF_IDENTITY_KEYS:
+                    _maybe_add(parsed.get(k))
+
+        return list(dict.fromkeys(values))
 
     def auto_link_new_memory(
         self,
@@ -138,6 +172,40 @@ class CognitiveGraphEngine:
                     metadata={"session_id": new_item.session_id}
                 )
                 new_relations.append(rel)
+
+        # 4. Explicit ID Cross-Reference Linking (CAUSAL)
+        #    When one record verbatim cites another record's identifier
+        #    (e.g. an approval record citing an ADR/RFC/PR ID), connect them directly.
+        new_ids = self._extract_identifier_values(new_item)
+        new_text = new_item.content or ""
+        linked_ref_pairs: Set[str] = set()
+        for target in existing_active:
+            target_text = target.content or ""
+            matched_ref: Optional[str] = None
+            for ref in self._extract_identifier_values(target):
+                if ref in new_text:
+                    matched_ref = ref
+                    break
+            if not matched_ref:
+                for ref in new_ids:
+                    if ref in target_text:
+                        matched_ref = ref
+                        break
+            if matched_ref and target.id not in linked_ref_pairs:
+                linked_ref_pairs.add(target.id)
+                new_relations.append(MemoryRelation(
+                    id=str(uuid.uuid4()),
+                    user_id=new_item.user_id,
+                    source_id=new_item.id,
+                    target_id=target.id,
+                    relation_type=RelationType.CAUSAL,
+                    weight=1.0,
+                    confidence=1.0,
+                    created_at=now,
+                    last_activated_at=now,
+                    activation_count=1,
+                    metadata={"explicit_ref": matched_ref}
+                ))
 
         # Batch persist the newly created relations
         if new_relations:

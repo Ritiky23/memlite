@@ -382,6 +382,13 @@ class SQLiteStorage:
             
         return items
 
+    _FTS_STOPWORDS = {
+        "a", "an", "and", "are", "as", "at", "be", "by", "do", "for", "from",
+        "has", "have", "how", "in", "is", "it", "of", "on", "or", "should",
+        "show", "that", "the", "then", "this", "to", "was", "we", "were",
+        "what", "which", "with", "about", "act", "find",
+    }
+
     def search_keyword(
         self,
         query: str,
@@ -394,8 +401,11 @@ class SQLiteStorage:
         clean_query = re.sub(r'[^a-zA-Z0-9\s]', ' ', query).strip()
         if not clean_query:
             return []
-        
-        tokens = clean_query.split()
+
+        raw_tokens = [t for t in clean_query.split() if len(t) > 1]
+        tokens = [t for t in raw_tokens if t.lower() not in self._FTS_STOPWORDS] or raw_tokens
+        if not tokens:
+            return []
         fts_query = " OR ".join(f'"{token}"*' for token in tokens)
 
         sql = """
@@ -429,11 +439,17 @@ class SQLiteStorage:
             with self._conn() as conn:
                 cursor = conn.execute(sql, params)
                 rows = cursor.fetchall()
+                if not rows:
+                    return []
+                # SQLite FTS5 bm25() is negative; more negative = stronger match.
+                # Normalize relative to the strongest hit so weak/partial matches
+                # don't collapse to 1.0 on small databases.
+                pos_scores = [max(0.0, -float(r["rank"])) for r in rows]
+                max_score = max(pos_scores) if pos_scores else 0.0
                 results = []
-                for r in rows:
+                for r, pos in zip(rows, pos_scores):
                     item = self._row_to_item(r)
-                    raw_rank = float(r["rank"])
-                    norm_score = max(0.0, 1.0 / (1.0 + max(0.0, raw_rank + 10.0)))
+                    norm_score = (pos / max_score) if max_score > 0.0 else 0.0
                     results.append((item, norm_score))
                 return results
         except sqlite3.OperationalError:

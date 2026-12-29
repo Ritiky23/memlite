@@ -65,6 +65,34 @@ def test_should_supersede_prose_requires_signal_or_high_sim():
     assert Memory._should_supersede(sibling, old_item, sim=0.93) is True
 
 
+def test_compatible_preferences_coexist():
+    pref_a = MemoryItem(
+        user_id="u",
+        category="Preference",
+        content="User prefers concise answers with a direct recommendation.",
+    )
+    pref_b = MemoryItem(
+        user_id="u",
+        category="Preference",
+        content="User prefers exact corrected code when debugging Python.",
+    )
+    assert Memory._should_supersede(pref_b, pref_a, sim=0.86) is False
+
+
+def test_explicit_preference_change_supersedes():
+    old_pref = MemoryItem(
+        user_id="u",
+        category="Preference",
+        content="User prefers concise answers with a direct recommendation.",
+    )
+    new_pref = MemoryItem(
+        user_id="u",
+        category="Preference",
+        content="User switched to detailed step-by-step explanations instead of concise answers.",
+    )
+    assert Memory._should_supersede(new_pref, old_pref, sim=0.84) is True
+
+
 def test_delete_purges_content_from_sqlite_and_wal_files():
     fd, db_path = tempfile.mkstemp(suffix=".db")
     os.close(fd)

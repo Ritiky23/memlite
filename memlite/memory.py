@@ -1,5 +1,6 @@
 import os
 import json
+import re
 import logging
 import urllib.request
 import numpy as np
@@ -171,7 +172,7 @@ class Memory:
 
         return importance, category
 
-    _IDENTITY_KEYS = ("key", "decision_id", "id", "slug", "topic", "name")
+    _IDENTITY_KEYS = ("key", "decision_id", "source_id", "record_id", "doc_id", "adr_id", "id", "slug", "topic", "name")
     _UPDATE_CUES = (
         "switched to",
         "switch to",
@@ -183,12 +184,35 @@ class Memory:
         "moved from",
         "moved to",
         "changed to",
+        "changed from ",
         "updated to",
+        "updated from ",
+        "promoted from ",
+        "migrated from ",
+        "transitioned from ",
         "deprecated",
         "superseded",
         "now uses",
         "now using",
-        "prefers ",
+    )
+    _NEGATION_CUES = ("no longer", "deprecated", "removed", "not used anymore", "stopped using")
+    _UNCERTAIN_RE = re.compile(
+        r"\b(?:might|maybe|possibly|perhaps|potentially|tentative|considering|could\s+be|may\s+(?:switch|move|change|downgrade|upgrade|use|be)|not\s+decided|eventually)\b",
+        re.IGNORECASE,
+    )
+    _PROJECT_PREFIX_RE = re.compile(r"\bproject\s+([a-z][a-z0-9\-_]{1,24})\b", re.IGNORECASE)
+    _PROJECT_SUFFIX_RE = re.compile(r"\b([a-z][a-z0-9\-_]{1,24})\s+project\b", re.IGNORECASE)
+    _GENERIC_PROJECT_WORDS = {
+        "the", "this", "that", "our", "my", "your", "their", "a", "an",
+        "for", "in", "of", "on", "to", "with", "from", "by", "at",
+        "new", "old", "same", "each", "every", "other", "one", "main",
+        "owner", "is", "are", "was", "were", "has", "have", "runs", "uses",
+    }
+    _SCOPE_WORDS = (
+        "analytics", "reporting", "staging", "testing", "test", "dev", "development",
+        "local", "ci", "sandbox", "demo", "benchmark", "batch", "offline", "mobile",
+        "desktop", "internal", "admin", "legacy", "maintenance", "greenfield",
+        "production", "prod", "debugging", "payments",
     )
     _OPPOSING_PAIRS = (
         ("dark", "light"),
@@ -236,6 +260,66 @@ class Memory:
         return False
 
     @classmethod
+    def _extract_prose_text(cls, content: str) -> str:
+        """Return prose text without JSON wrapper keys (e.g. metadata keys like 'test_id')."""
+        raw = (content or "").strip()
+        if raw.startswith("{") and raw.endswith("}"):
+            try:
+                parsed = json.loads(raw)
+            except (ValueError, TypeError):
+                return raw
+            if isinstance(parsed, dict):
+                parts = [
+                    str(parsed[k]) for k in ("title", "body", "content", "text", "summary")
+                    if k in parsed and parsed[k] is not None
+                ]
+                if parts:
+                    return " ".join(parts)
+        return raw
+
+    _FROM_TO_RE = re.compile(
+        r"\b(?:changed|updated|promoted|migrated|moved|transitioned|switched)\s+from\s+([a-z0-9][a-z0-9\s\.\-\/]{1,40}?)\s+to\s+([a-z0-9][a-z0-9\s\.\-\/]{1,40}?)(?:[.,;]|$)",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _has_disjoint_scope(cls, new_text: str, old_text: str) -> bool:
+        """Return True when the two memories clearly target different scopes/environments.
+
+        Example: an analytics/reporting exception should coexist with a production fact
+        instead of overwriting it.
+        """
+        new_lower = cls._extract_prose_text(new_text).lower()
+        old_lower = cls._extract_prose_text(old_text).lower()
+        if any(neg in new_lower for neg in cls._NEGATION_CUES):
+            return False
+        new_tokens = set(re.findall(r"[a-z]+", new_lower))
+        old_tokens = set(re.findall(r"[a-z]+", old_lower))
+        new_scopes = {w for w in cls._SCOPE_WORDS if w in new_tokens}
+        old_scopes = {w for w in cls._SCOPE_WORDS if w in old_tokens}
+        # Disjoint explicit scopes (e.g. 'analytics' vs 'production') -> do not overwrite
+        if new_scopes and old_scopes and new_scopes.isdisjoint(old_scopes):
+            return True
+        # Disjoint named projects (e.g. 'project Red' vs 'project Blue') -> do not overwrite
+        new_projects = {
+            w for w in (cls._PROJECT_PREFIX_RE.findall(new_lower) + cls._PROJECT_SUFFIX_RE.findall(new_lower))
+            if w not in cls._GENERIC_PROJECT_WORDS
+        }
+        old_projects = {
+            w for w in (cls._PROJECT_PREFIX_RE.findall(old_lower) + cls._PROJECT_SUFFIX_RE.findall(old_lower))
+            if w not in cls._GENERIC_PROJECT_WORDS
+        }
+        if new_projects and old_projects and new_projects.isdisjoint(old_projects):
+            return True
+        # New memory introduces a narrower leading scope ("For <scope> ...") absent from old
+        lead_match = re.match(r"^\s*(?:for|in|during)\s+([a-z0-9\s\-]{3,40}?)[,;]", new_lower)
+        if lead_match:
+            lead_scopes = {w for w in cls._SCOPE_WORDS if w in re.findall(r"[a-z]+", lead_match.group(1))}
+            if lead_scopes and lead_scopes.isdisjoint(old_tokens):
+                return True
+        return False
+
+    @classmethod
     def _should_supersede(cls, new_item: MemoryItem, existing: MemoryItem, sim: float) -> bool:
         """Decide whether new_item should supersede existing.
 
@@ -254,13 +338,34 @@ class Memory:
                 return False
             return (new_item.content or "").strip() != (existing.content or "").strip()
 
-        # 3. Unkeyed prose: require matching category and either near-duplicate
-        #    similarity or a clear update/contradiction signal.
+        # 3. Unkeyed prose: check scope compatibility first.
+        if cls._has_disjoint_scope(new_item.content, existing.content):
+            return False
+
+        new_prose = cls._extract_prose_text(new_item.content)
+        old_prose = cls._extract_prose_text(existing.content)
+
+        # Tentative / speculative statements must not overwrite established facts
+        if cls._UNCERTAIN_RE.search(new_prose) and not cls._UNCERTAIN_RE.search(old_prose):
+            return False
+
+        # If the new memory explicitly says "changed/moved/switched from X to Y",
+        # supersede the memory that contains X even if the auto-classifier assigned
+        # slightly different categories (e.g. Personal vs Preference), while protecting
+        # unrelated sibling facts that do not contain X.
+        from_to = cls._FROM_TO_RE.search(new_prose)
+        if from_to:
+            old_val = from_to.group(1).strip().lower()
+            if old_val and len(old_val) >= 3 and old_val in old_prose.lower() and sim >= 0.70:
+                return True
+            if sim < 0.92:
+                return False
+
         if new_item.category != existing.category:
             return False
         if sim >= 0.92:
             return True
-        if sim >= 0.82 and cls._has_update_signal(new_item.content, existing.content):
+        if sim >= 0.82 and cls._has_update_signal(new_prose, old_prose):
             return True
         return False
 
