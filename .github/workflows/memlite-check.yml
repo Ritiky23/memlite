@@ -1,0 +1,34 @@
+name: MemLite Rule Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  memlite-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check if .memlite/rules.json exists
+        id: rules
+        run: |
+          if [ -f .memlite/rules.json ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.rules.outputs.exists == 'true'
+        with:
+          python-version: "3.11"
+
+      - name: Install MemLite
+        if: steps.rules.outputs.exists == 'true'
+        run: pip install .
+
+      - name: Run MemLite invariant check
+        if: steps.rules.outputs.exists == 'true'
+        run: memlite check --path . --rules .memlite/rules.json

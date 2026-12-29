@@ -29,12 +29,31 @@ class SQLiteStorage:
         conn = sqlite3.connect(self.db_path, timeout=5.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA secure_delete=ON")
         try:
             yield conn
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+        finally:
+            conn.close()
+
+    def _purge_deleted_pages(self):
+        """Compact FTS5, vacuum freed pages, and truncate WAL so deleted text is purged from disk."""
+        conn = sqlite3.connect(self.db_path, timeout=5.0, isolation_level=None)
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA secure_delete=ON")
+            try:
+                conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('optimize')")
+            except sqlite3.OperationalError:
+                pass
+            conn.execute("VACUUM")
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.OperationalError:
+                pass
         finally:
             conn.close()
 
@@ -656,8 +675,12 @@ class SQLiteStorage:
                 (new_id, old_id)
             )
 
-    def delete_memory(self, item_id: str):
-        """Delete a memory from the database, relations, and FTS index."""
+    def delete_memory(self, item_id: str, purge: bool = True):
+        """Delete a memory from the database, relations, and FTS index.
+
+        When purge=True (default), also optimizes FTS5, vacuums freed pages,
+        and truncates the WAL so deleted content does not linger on disk.
+        """
         with self._conn() as conn:
             conn.execute("DELETE FROM memories WHERE id = ?", (item_id,))
             conn.execute("DELETE FROM memory_relations WHERE source_id = ? OR target_id = ?", (item_id, item_id))
@@ -665,8 +688,10 @@ class SQLiteStorage:
                 conn.execute("DELETE FROM memories_fts WHERE id = ?", (item_id,))
             except sqlite3.OperationalError:
                 pass
+        if purge:
+            self._purge_deleted_pages()
 
-    def clear_memories(self, user_id: Optional[str] = None):
+    def clear_memories(self, user_id: Optional[str] = None, purge: bool = True):
         """Clear memories, optionally filtered by user_id."""
         with self._conn() as conn:
             if user_id is not None:
@@ -683,6 +708,8 @@ class SQLiteStorage:
                     conn.execute("DELETE FROM memories_fts")
                 except sqlite3.OperationalError:
                     pass
+        if purge:
+            self._purge_deleted_pages()
 
     def count_memories(self, user_id: Optional[str] = None, include_archived: bool = False) -> int:
         """Count memories in storage."""

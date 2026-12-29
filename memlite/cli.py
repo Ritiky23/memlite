@@ -68,11 +68,44 @@ def main():
     mcp_parser = subparsers.add_parser("mcp", help="Run MemLite Model Context Protocol (MCP) server")
     mcp_parser.add_argument("--user", type=str, default="default_user", help="User ID")
 
+    # Command: check
+    check_parser = subparsers.add_parser("check", help="Check repository files against .memlite/rules.json invariants (zero-LLM)")
+    check_parser.add_argument("--path", type=str, default=".", help="Repository root path to scan (default: .)")
+    check_parser.add_argument("--rules", type=str, default=".memlite/rules.json", help="Path to rules JSON file")
+    check_parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format")
+    check_parser.add_argument("--strict", action="store_true", help="Exit non-zero on warnings as well as errors")
+    check_parser.add_argument("--changed-only", action="store_true", help="Only check git-modified and untracked files")
+    check_parser.add_argument("--base", type=str, default=None, help="Git base ref to diff against (implies --changed-only)")
+
     args = parser.parse_args()
 
     if not args.command:
         parser.print_help()
         sys.exit(1)
+
+    if args.command == "check":
+        from memlite.rules_check import check_repository, format_json, format_text
+        try:
+            violations = check_repository(
+                root_path=args.path,
+                rules_path=args.rules,
+                changed_only=args.changed_only,
+                base_ref=args.base,
+            )
+        except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            sys.exit(2)
+
+        if args.format == "json":
+            print(format_json(violations))
+        else:
+            print(format_text(violations))
+
+        has_error = any(v.severity == "error" for v in violations)
+        has_warning = any(v.severity == "warning" for v in violations)
+        if has_error or (args.strict and has_warning):
+            sys.exit(1)
+        return
 
     if args.command == "mcp":
         server = MemLiteMCPServer(user_id=args.user)

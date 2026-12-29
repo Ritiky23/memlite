@@ -255,15 +255,24 @@ export class MemLiteHoverProvider implements vscode.HoverProvider {
         const relFile = this.getCleanRelPath(document.fileName);
         const memories = this.db.getMemoriesForSymbol(word);
         const fileActions = this.db.getFileActionsForSymbol(word);
-        const invariants = this.db.getInvariantsForFileOrSymbol(relFile, [word], true);
+        const rawInvariants = this.db.getInvariantsForFileOrSymbol(relFile, [word], true);
 
-        // Only show Hover popup if MemLite actually tracks this symbol
-        const hasMemLiteData = invariants.length > 0 || fileActions.length > 0 || memories.length > 0;
+        // Avoid repeating invariants that are already shown by a live MemLite diagnostic on this range
+        const diagIds = new Set(
+            vscode.languages.getDiagnostics(document.uri)
+                .filter(d => d.source === 'MemLite' && d.range.intersection(range))
+                .map(d => String(d.code || ''))
+                .filter(Boolean)
+        );
+        const invariants = rawInvariants.filter(inv => !diagIds.has(inv.id));
+
+        const inSourcePurpose = diagIds.size > 0 ? null : extractInSourcePurpose(document, position.line);
+
+        // Only show Hover popup if MemLite has non-duplicate context for this symbol
+        const hasMemLiteData = invariants.length > 0 || fileActions.length > 0 || memories.length > 0 || Boolean(inSourcePurpose);
         if (!hasMemLiteData) {
             return null;
         }
-
-        const inSourcePurpose = extractInSourcePurpose(document, position.line);
 
         const md = new vscode.MarkdownString();
         md.isTrusted = true;

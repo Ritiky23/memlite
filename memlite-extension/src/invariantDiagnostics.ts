@@ -33,6 +33,53 @@ function escapeRegex(str: string): string {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function globToRegex(glob: string): RegExp {
+    const normalized = glob.replace(/\\/g, '/');
+    let out = '^';
+    for (let i = 0; i < normalized.length; i++) {
+        const ch = normalized[i];
+        if (ch === '*') {
+            if (normalized[i + 1] === '*') {
+                if (normalized[i + 2] === '/') {
+                    out += '(?:.*/)?';
+                    i += 2;
+                } else {
+                    out += '.*';
+                    i += 1;
+                }
+            } else {
+                out += '[^/]*';
+            }
+        } else if (ch === '?') {
+            out += '[^/]';
+        } else if ('.+^${}()|[]\\'.includes(ch)) {
+            out += '\\' + ch;
+        } else {
+            out += ch;
+        }
+    }
+    return new RegExp(out + '$', 'i');
+}
+
+function matchesAnyGlob(relPath: string, globs: string[]): boolean {
+    const cleanFile = relPath.replace(/\\/g, '/');
+    const fileBase = path.basename(cleanFile);
+    return globs.some((g) => {
+        const re = globToRegex(g);
+        return re.test(cleanFile) || re.test(fileBase);
+    });
+}
+
+function ruleMatchesFile(inv: InvariantItem, relPath: string): boolean {
+    if (inv.exclude && inv.exclude.length > 0 && matchesAnyGlob(relPath, inv.exclude)) {
+        return false;
+    }
+    if (inv.files && inv.files.length > 0) {
+        return matchesAnyGlob(relPath, inv.files);
+    }
+    return scopeMatchesFile(inv.scope, relPath);
+}
+
 function scopeMatchesFile(scope: string, filePath: string): boolean {
     const cleanScope = (scope || 'global').replace(/^file:/i, '').replace(/\\/g, '/').toLowerCase().trim();
     if (!cleanScope || cleanScope === 'global') return true;
@@ -170,14 +217,14 @@ export class MemLiteInvariantDiagnostics implements vscode.Disposable {
         // Skip huge files and non-code metadata files to keep editor latency near zero
         if (document.lineCount > 5000) return;
         const base = path.basename(document.fileName).toLowerCase();
-        if (base === 'memlite_db.json' || base === 'invariants.json' || base === 'changelog.md') {
+        if (base === 'memlite_db.json' || base === 'invariants.json' || base === 'rules.json' || base === 'changelog.md') {
             this.collection.delete(document.uri);
             return;
         }
 
         const relPath = vscode.workspace.asRelativePath(document.uri, false);
         const applicable = this.compiledRules.filter((r) =>
-            scopeMatchesFile(r.invariant.scope, relPath)
+            ruleMatchesFile(r.invariant, relPath)
         );
         if (applicable.length === 0) {
             this.collection.delete(document.uri);
@@ -205,10 +252,13 @@ export class MemLiteInvariantDiagnostics implements vscode.Disposable {
                     const endCol = startCol + Math.max(match[0].length, 1);
                     const range = new vscode.Range(lineIdx, startCol, lineIdx, endCol);
 
+                    const severity = rule.invariant.severity === 'error'
+                        ? vscode.DiagnosticSeverity.Error
+                        : vscode.DiagnosticSeverity.Warning;
                     const diag = new vscode.Diagnostic(
                         range,
                         `MemLite Invariant Violated [${rule.invariant.ruleType}]: "${rule.invariant.content}"`,
-                        vscode.DiagnosticSeverity.Warning
+                        severity
                     );
                     diag.source = 'MemLite';
                     diag.code = rule.invariant.id;

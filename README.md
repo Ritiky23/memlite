@@ -40,24 +40,26 @@ MemLite provides long-term memory for LLM agents and assistants using SQLite (FT
 
 ## Installation
 
+> **Note:** The `memlite` name on PyPI currently belongs to an unrelated `0.0.0` placeholder package. Install directly from GitHub until a dedicated PyPI package name is published.
+
 Install the base engine (SQLite + FTS5):
 ```bash
-pip install memlite
+pip install git+https://github.com/Ritiky23/memlite.git
 ```
 
 Install with FastEmbed (ONNX runtime, zero PyTorch dependency):
 ```bash
-pip install memlite[fastembed]
+pip install "memlite[fastembed] @ git+https://github.com/Ritiky23/memlite.git"
 ```
 
 Install with local PyTorch embeddings and FAISS:
 ```bash
-pip install memlite[local]
+pip install "memlite[local] @ git+https://github.com/Ritiky23/memlite.git"
 ```
 
 Or install all dependencies:
 ```bash
-pip install memlite[all]
+pip install "memlite[all] @ git+https://github.com/Ritiky23/memlite.git"
 ```
 
 ---
@@ -131,7 +133,37 @@ memlite stats
 
 # Run decay cleanup
 memlite cleanup
+
+# Check repo files against shared .memlite/rules.json invariants (zero-LLM)
+memlite check --path . --rules .memlite/rules.json
 ```
+
+### 5. Shared Repo Rules & CI (`memlite check`)
+
+Commit a `.memlite/rules.json` file to share project guardrails across teammates and CI (zero LLM calls, exits non-zero on errors, supports `memlite-ignore` inline comments and `--format json`):
+
+```json
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "no-raw-fetch",
+      "content": "Use apiClient instead of fetch",
+      "pattern": "\\bfetch\\(",
+      "files": ["src/**/*.ts", "src/**/*.js"],
+      "exclude": ["src/api/**"],
+      "severity": "error"
+    }
+  ]
+}
+```
+
+```bash
+memlite check --path . --rules .memlite/rules.json
+memlite check --format json --strict
+```
+
+A ready-to-use GitHub Actions workflow is included at `.github/workflows/memlite-check.yml`.
 
 ---
 

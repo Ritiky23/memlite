@@ -11,7 +11,9 @@ export class MemoryGraphWebviewProvider implements vscode.WebviewViewProvider {
     constructor(
         private readonly _extensionUri: vscode.Uri,
         private readonly _db: MemoryDatabase
-    ) {}
+    ) {
+        this._db.onInvariantsChanged(() => this.refresh());
+    }
 
     public resolveWebviewView(
         webviewView: vscode.WebviewView,
@@ -78,16 +80,54 @@ export class MemoryGraphWebviewProvider implements vscode.WebviewViewProvider {
                     this.refresh();
                     vscode.window.showInformationMessage(`🧠 MemLite: Relation removed`);
                     break;
-                case 'addInvariant':
-                    this._db.addInvariant(message.content, message.ruleType, message.scope);
-                    this.refresh();
-                    vscode.window.showInformationMessage(`🔒 MemLite: Invariant Rule added!`);
+                case 'addInvariant': {
+                    if (message.target === 'repo') {
+                        const created = this._db.addRepoInvariant(message.content, message.ruleType, message.scope);
+                        this.refresh();
+                        if (created) {
+                            vscode.window.showInformationMessage(`MemLite: Added repo rule '${created.id}' to .memlite/rules.json.`);
+                        } else {
+                            vscode.window.showWarningMessage('MemLite: Open a workspace folder first to save rules to .memlite/rules.json.');
+                        }
+                    } else {
+                        this._db.addInvariant(message.content, message.ruleType, message.scope);
+                        this.refresh();
+                        vscode.window.showInformationMessage('MemLite: Local invariant rule added.');
+                    }
                     break;
-                case 'revokeInvariant':
-                    this._db.revokeInvariant(message.ruleId, message.reason);
+                }
+                case 'revokeInvariant': {
+                    const existing = this._db.getActiveInvariants().find(r => r.id === message.ruleId);
+                    if (existing && existing.source === 'repo') {
+                        const choice = await vscode.window.showWarningMessage(
+                            `Revoke shared repo rule "${existing.content}" in .memlite/rules.json? This modifies a Git-tracked file.`,
+                            { modal: true },
+                            'Revoke'
+                        );
+                        if (choice !== 'Revoke') {
+                            break;
+                        }
+                    }
+                    const revoked = this._db.revokeInvariant(message.ruleId, message.reason);
                     this.refresh();
-                    vscode.window.showInformationMessage(`🔓 MemLite: Invariant Rule revoked!`);
+                    if (revoked) {
+                        const where = revoked.source === 'repo' ? ' (updated .memlite/rules.json)' : '';
+                        vscode.window.showInformationMessage(`MemLite: Invariant rule revoked${where}.`);
+                    } else {
+                        vscode.window.showWarningMessage(`MemLite: Could not revoke rule '${message.ruleId}'. Edit it directly in invariants.json or .memlite/rules.json.`);
+                    }
                     break;
+                }
+                case 'openRepoRules': {
+                    const targetPath = message.sourcePath;
+                    if (targetPath && typeof targetPath === 'string') {
+                        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(targetPath));
+                        await vscode.window.showTextDocument(doc);
+                    } else {
+                        await vscode.commands.executeCommand('memlite.initRepoRules');
+                    }
+                    break;
+                }
                 case 'renameSession':
                     if (message.conversationId) {
                         this._db.renameSession(message.conversationId, message.newTitle, message.newProject);

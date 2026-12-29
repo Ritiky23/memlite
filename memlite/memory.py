@@ -171,6 +171,99 @@ class Memory:
 
         return importance, category
 
+    _IDENTITY_KEYS = ("key", "decision_id", "id", "slug", "topic", "name")
+    _UPDATE_CUES = (
+        "switched to",
+        "switch to",
+        "replaced with",
+        "replaced by",
+        "replaces ",
+        "instead of",
+        "no longer",
+        "moved from",
+        "moved to",
+        "changed to",
+        "updated to",
+        "deprecated",
+        "superseded",
+        "now uses",
+        "now using",
+        "prefers ",
+    )
+    _OPPOSING_PAIRS = (
+        ("dark", "light"),
+        ("enable", "disable"),
+        ("enabled", "disabled"),
+        ("allow", "forbid"),
+        ("allow", "ban"),
+        ("allow", "never"),
+        ("true", "false"),
+        ("sync", "async"),
+    )
+
+    @classmethod
+    def _extract_record_identity(cls, item: MemoryItem) -> Optional[str]:
+        """Extract an explicit record identity key from metadata or JSON content."""
+        meta = item.metadata or {}
+        for k in cls._IDENTITY_KEYS:
+            val = meta.get(k)
+            if val is not None and str(val).strip():
+                return f"{k}:{str(val).strip().lower()}"
+
+        text = (item.content or "").strip()
+        if text.startswith("{") and text.endswith("}"):
+            try:
+                parsed = json.loads(text)
+            except (ValueError, TypeError):
+                return None
+            if isinstance(parsed, dict):
+                for k in cls._IDENTITY_KEYS:
+                    val = parsed.get(k)
+                    if val is not None and str(val).strip():
+                        return f"{k}:{str(val).strip().lower()}"
+        return None
+
+    @classmethod
+    def _has_update_signal(cls, new_text: str, old_text: str) -> bool:
+        """Return True if the new memory reads like an update or contradiction of the old one."""
+        new_lower = (new_text or "").lower()
+        old_lower = (old_text or "").lower()
+        if any(cue in new_lower for cue in cls._UPDATE_CUES):
+            return True
+        for a, b in cls._OPPOSING_PAIRS:
+            if (a in new_lower and b in old_lower) or (b in new_lower and a in old_lower):
+                return True
+        return False
+
+    @classmethod
+    def _should_supersede(cls, new_item: MemoryItem, existing: MemoryItem, sim: float) -> bool:
+        """Decide whether new_item should supersede existing.
+
+        Avoids retiring valid sibling decisions on the same topic just because
+        their embeddings cluster above 0.85 on smaller models like bge-small.
+        """
+        # 1. Explicit caller directive
+        if (new_item.metadata or {}).get("supersedes_id") == existing.id:
+            return True
+
+        # 2. Structured record identity comparison
+        new_id = cls._extract_record_identity(new_item)
+        old_id = cls._extract_record_identity(existing)
+        if new_id is not None and old_id is not None:
+            if new_id != old_id:
+                return False
+            return (new_item.content or "").strip() != (existing.content or "").strip()
+
+        # 3. Unkeyed prose: require matching category and either near-duplicate
+        #    similarity or a clear update/contradiction signal.
+        if new_item.category != existing.category:
+            return False
+        if sim >= 0.92:
+            return True
+        if sim >= 0.82 and cls._has_update_signal(new_item.content, existing.content):
+            return True
+        return False
+
     def add(
         self,
         content: str,
@@ -238,23 +331,26 @@ class Memory:
         existing_candidates = self.storage.get_all_memories(user_id=resolved_user_id, include_archived=False)
 
         # Contradiction / Supersede detection if enabled
-        if update_existing and embedding is not None:
+        if update_existing:
             for existing in existing_candidates:
-                if existing.embedding is not None and existing.id != item.id:
+                if existing.id == item.id:
+                    continue
+                sim = 0.0
+                if embedding is not None and existing.embedding is not None:
                     sim = self.retriever._cosine_similarity(embedding, existing.embedding)
-                    if sim >= 0.85:
-                        self.storage.supersede_memory(existing.id, item.id)
-                        # Create explicit SUPERSEDES relation in knowledge graph
-                        self.storage.add_relation(MemoryRelation(
-                            user_id=resolved_user_id,
-                            source_id=item.id,
-                            target_id=existing.id,
-                            relation_type=RelationType.SUPERSEDES,
-                            weight=1.0,
-                            confidence=1.0,
-                            metadata={"similarity": float(round(sim, 3))}
-                        ))
-                        logger.info(f"Superseded memory '{existing.content}' with '{item.content}' (sim={sim:.2f})")
+                if self._should_supersede(item, existing, sim):
+                    self.storage.supersede_memory(existing.id, item.id)
+                    # Create explicit SUPERSEDES relation in knowledge graph
+                    self.storage.add_relation(MemoryRelation(
+                        user_id=resolved_user_id,
+                        source_id=item.id,
+                        target_id=existing.id,
+                        relation_type=RelationType.SUPERSEDES,
+                        weight=1.0,
+                        confidence=1.0,
+                        metadata={"similarity": float(round(sim, 3))}
+                    ))
+                    logger.info(f"Superseded memory '{existing.content}' with '{item.content}' (sim={sim:.2f})")
         
         self.storage.add_memory(item)
 

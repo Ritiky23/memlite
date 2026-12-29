@@ -237,7 +237,7 @@
         <div id="modal-add-invariant" class="modal-backdrop hidden">
             <div class="modal-card glass-panel">
                 <div class="modal-header">
-                    <h2 class="modal-title">🔒 Register Invariant Rule (Tier 0)</h2>
+                    <h2 class="modal-title">Register Invariant Rule</h2>
                     <button id="btn-close-modal-invariant" class="close-btn">&times;</button>
                 </div>
                 <div class="modal-body">
@@ -255,9 +255,23 @@
                             </select>
                         </div>
                         <div class="form-group flex-1">
-                            <label for="input-invariant-scope">Scope</label>
-                            <input type="text" id="input-invariant-scope" placeholder="global or file:setup.py" value="global">
+                            <label for="select-invariant-scope-mode">Scope</label>
+                            <select id="select-invariant-scope-mode">
+                                <option value="global">All files (global)</option>
+                                <option value="file">Specific file or path</option>
+                            </select>
                         </div>
+                    </div>
+                    <div class="form-group hidden" id="group-invariant-scope-path">
+                        <label for="input-invariant-scope">File or Folder Path</label>
+                        <input type="text" id="input-invariant-scope" placeholder="e.g. src/app.ts or ml/train.py">
+                    </div>
+                    <div class="form-group">
+                        <label for="select-invariant-target">Save To</label>
+                        <select id="select-invariant-target">
+                            <option value="local">Local (this machine only)</option>
+                            <option value="repo">Repo (.memlite/rules.json — shared with team &amp; CI)</option>
+                        </select>
                     </div>
                 </div>
                 <div class="modal-footer">

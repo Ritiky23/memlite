@@ -111,6 +111,23 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.languages.registerHoverProvider(supportedLanguages, hoverProvider)
     );
 
+    // Sync shared repo rules (<workspace>/.memlite/rules.json) into live invariants & squiggles
+    const syncRepoRulesPaths = () => {
+        const paths = (vscode.workspace.workspaceFolders || []).map((f) =>
+            path.join(f.uri.fsPath, '.memlite', 'rules.json')
+        );
+        db.setRepoRulesPaths(paths);
+    };
+    syncRepoRulesPaths();
+    const rulesWatcher = vscode.workspace.createFileSystemWatcher('**/.memlite/rules.json');
+    rulesWatcher.onDidChange(() => syncRepoRulesPaths());
+    rulesWatcher.onDidCreate(() => syncRepoRulesPaths());
+    rulesWatcher.onDidDelete(() => syncRepoRulesPaths());
+    context.subscriptions.push(
+        rulesWatcher,
+        vscode.workspace.onDidChangeWorkspaceFolders(() => syncRepoRulesPaths())
+    );
+
     // Live Invariant Squiggles ("ESLint for AI Code")
     const invariantDiagnostics = new MemLiteInvariantDiagnostics(db);
     context.subscriptions.push(invariantDiagnostics);
@@ -137,6 +154,36 @@ export function activate(context: vscode.ExtensionContext) {
             const edit = new vscode.WorkspaceEdit();
             edit.insert(uri, targetLine.range.end, ` ${commentPrefix}`);
             await vscode.workspace.applyEdit(edit);
+        }),
+        vscode.commands.registerCommand('memlite.initRepoRules', async () => {
+            const folders = vscode.workspace.workspaceFolders;
+            if (!folders || folders.length === 0) {
+                vscode.window.showWarningMessage('MemLite: Open a workspace folder first to create .memlite/rules.json.');
+                return;
+            }
+            const targetFolder = folders[0].uri.fsPath;
+            const rulesDir = path.join(targetFolder, '.memlite');
+            const rulesPath = path.join(rulesDir, 'rules.json');
+            if (!fs.existsSync(rulesPath)) {
+                fs.mkdirSync(rulesDir, { recursive: true });
+                const starter = {
+                    version: 1,
+                    rules: [
+                        {
+                            id: 'no-raw-fetch',
+                            content: 'Use apiClient instead of fetch',
+                            pattern: '\\bfetch\\(',
+                            files: ['src/**/*.ts', 'src/**/*.js'],
+                            severity: 'warning',
+                            status: 'ACTIVE'
+                        }
+                    ]
+                };
+                fs.writeFileSync(rulesPath, JSON.stringify(starter, null, 2) + '\n', 'utf8');
+                syncRepoRulesPaths();
+            }
+            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(rulesPath));
+            await vscode.window.showTextDocument(doc);
         })
     );
 

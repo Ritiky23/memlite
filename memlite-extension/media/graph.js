@@ -80,7 +80,10 @@
     const btnSaveInvariant = document.getElementById('btn-save-invariant');
     const inputInvariantContent = document.getElementById('input-invariant-content');
     const selectInvariantType = document.getElementById('select-invariant-type');
+    const selectInvariantScopeMode = document.getElementById('select-invariant-scope-mode');
+    const groupInvariantScopePath = document.getElementById('group-invariant-scope-path');
     const inputInvariantScope = document.getElementById('input-invariant-scope');
+    const selectInvariantTarget = document.getElementById('select-invariant-target');
 
     // State Variables
     let currentView = 'board'; // 'board' | 'timeline' | 'graph'
@@ -1231,13 +1234,17 @@
 
                     const scopeLabel = inv.scope && inv.scope !== 'global' ? inv.scope : 'global';
                     const typeLabel = (inv.ruleType || 'RULE').replace(/_/g, ' ');
+                    const sourceBadge = inv.source === 'repo' ? `<span class="overview-scope-tag" title="${escapeHtml(inv.sourcePath || '.memlite/rules.json')}">repo</span>` : '';
+                    const editBtn = inv.source === 'repo' ? `<button class="overview-mini-btn btn-edit-inv" title="Open .memlite/rules.json">Edit</button>` : '';
                     const patternHint = inv.pattern ? `<div class="overview-hint">pattern: <code>${escapeHtml(inv.pattern)}</code></div>` : '';
 
                     card.innerHTML = `
                         <div class="overview-card-top">
                             <span class="mono-badge">${escapeHtml(typeLabel)}</span>
+                            ${sourceBadge}
                             <span class="overview-scope-tag">${escapeHtml(scopeLabel)}</span>
                             <div class="overview-card-actions">
+                                ${editBtn}
                                 <button class="overview-mini-btn btn-copy-inv" title="Copy rule for AI agent">Copy</button>
                                 <button class="revoke-btn btn-revoke-inv" title="Revoke rule">Revoke</button>
                             </div>
@@ -1245,6 +1252,15 @@
                         <div class="overview-card-body">${escapeHtml(inv.content)}</div>
                         ${patternHint}
                     `;
+                    const editEl = card.querySelector('.btn-edit-inv');
+                    if (editEl) {
+                        editEl.addEventListener('click', (e) => {
+                            e.stopPropagation();
+                            if (vscode) {
+                                vscode.postMessage({ type: 'openRepoRules', sourcePath: inv.sourcePath });
+                            }
+                        });
+                    }
                     card.querySelector('.btn-copy-inv').addEventListener('click', (e) => {
                         e.stopPropagation();
                         window.copyTextToAgent(inv.content || '');
@@ -1359,9 +1375,8 @@
             vscode.postMessage({
                 type: 'revokeInvariant',
                 ruleId: id,
-                reason: 'Revoked via Recovery Deck'
+                reason: 'Revoked via Overview'
             });
-            showToast('Revoked invariant rule', '🔓');
         }
     };
 
@@ -1408,10 +1423,25 @@
         });
     }
 
+    if (selectInvariantScopeMode) {
+        selectInvariantScopeMode.addEventListener('change', () => {
+            const isFile = selectInvariantScopeMode.value === 'file';
+            if (groupInvariantScopePath) {
+                groupInvariantScopePath.classList.toggle('hidden', !isFile);
+            }
+            if (isFile && inputInvariantScope) {
+                inputInvariantScope.focus();
+            }
+        });
+    }
+
     function closeInvariantModal() {
         modalAddInvariant.classList.add('hidden');
         inputInvariantContent.value = '';
-        inputInvariantScope.value = 'global';
+        if (inputInvariantScope) inputInvariantScope.value = '';
+        if (selectInvariantScopeMode) selectInvariantScopeMode.value = 'global';
+        if (groupInvariantScopePath) groupInvariantScopePath.classList.add('hidden');
+        if (selectInvariantTarget) selectInvariantTarget.value = 'local';
     }
 
     if (btnCloseModalInvariant) btnCloseModalInvariant.addEventListener('click', closeInvariantModal);
@@ -1421,7 +1451,16 @@
         btnSaveInvariant.addEventListener('click', () => {
             const content = inputInvariantContent.value.trim();
             const ruleType = selectInvariantType.value;
-            const scope = inputInvariantScope.value.trim() || 'global';
+            let scope = 'global';
+            if (selectInvariantScopeMode && selectInvariantScopeMode.value === 'file') {
+                const rawScope = (inputInvariantScope ? inputInvariantScope.value : '').trim();
+                if (!rawScope) {
+                    if (inputInvariantScope) inputInvariantScope.focus();
+                    return;
+                }
+                scope = /^file:/i.test(rawScope) ? rawScope : `file:${rawScope}`;
+            }
+            const target = selectInvariantTarget ? selectInvariantTarget.value : 'local';
 
             if (!content) {
                 inputInvariantContent.focus();
@@ -1433,9 +1472,9 @@
                     type: 'addInvariant',
                     content,
                     ruleType,
-                    scope
+                    scope,
+                    target
                 });
-                showToast('Registered Invariant Rule (Tier 0)', '🔒');
             }
             closeInvariantModal();
         });

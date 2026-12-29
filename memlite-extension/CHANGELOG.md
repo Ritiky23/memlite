@@ -2,6 +2,14 @@
 
 All notable changes to the **MemLite** extension are documented in this file.
 
+## [2.5.5] - 2026-12-29
+
+### Shared Repo Rules, CI Guardrail & Storage/Supersede Fixes
+- **`.memlite/rules.json` Sync (`database.ts`, `invariantDiagnostics.ts`, `extension.ts`)**: Reads and live-watches `<workspace>/.memlite/rules.json` (UTF-8 BOM safe), supports `files`/`exclude` globs, and maps `severity: "error"` to red squiggles (`DiagnosticSeverity.Error`) and `"warning"` to yellow (`DiagnosticSeverity.Warning`).
+- **Zero-LLM `memlite check` CLI & GitHub Action (`memlite/rules_check.py`, `memlite/cli.py`)**: Deterministic repo scanner sharing the same alias, comment-skipping, and `memlite-ignore` rules with `--format json`, `--strict`, and CI exit codes `0`/`1`/`2`.
+- **Safer `update_existing` & Real Delete Purge (`memlite/memory.py`, `memlite/storage.py`)**: Replaced the bare `0.85` cosine supersede cutoff with key/anchor/contradiction checks (`_should_supersede`), and enabled `PRAGMA secure_delete=ON` with FTS5 `optimize` + `VACUUM` + WAL truncate on delete.
+- **Install Docs (`README.md`)**: Updated pip commands to install directly from GitHub due to an unrelated `0.0.0` `memlite` package on PyPI.
+
 ## [2.5.4] - 2026-12-27
 
 ### Inline Escape Hatch & Onboarding Polish

@@ -1,0 +1,102 @@
+import json
+import os
+import tempfile
+import numpy as np
+
+from memlite.config import MemLiteConfig
+from memlite.memory import Memory
+from memlite.models import MemoryItem
+from memlite.storage import SQLiteStorage
+
+
+def _make_memory(db_path: str) -> Memory:
+    return Memory(user_id="supersede_test", config=MemLiteConfig(db_path=db_path))
+
+
+def test_should_supersede_keeps_distinct_json_records():
+    # Two distinct JSON decisions on the same project whose embeddings clear 0.85
+    old_item = MemoryItem(
+        user_id="u",
+        category="Project",
+        content=json.dumps({"key": "auth_session_store", "decision": "Use Redis for sessions"}),
+    )
+    new_item = MemoryItem(
+        user_id="u",
+        category="Project",
+        content=json.dumps({"key": "billing_webhook_retry", "decision": "Use exponential backoff"}),
+    )
+    assert Memory._should_supersede(new_item, old_item, sim=0.89) is False
+    # Even near-identical similarity must not collapse distinct explicit keys
+    assert Memory._should_supersede(new_item, old_item, sim=0.96) is False
+
+
+def test_should_supersede_same_json_key_replaces():
+    old_item = MemoryItem(
+        user_id="u",
+        category="Project",
+        content=json.dumps({"key": "auth_session_store", "decision": "Use Redis"}),
+    )
+    new_item = MemoryItem(
+        user_id="u",
+        category="Project",
+        content=json.dumps({"key": "auth_session_store", "decision": "Use Postgres"}),
+    )
+    assert Memory._should_supersede(new_item, old_item, sim=0.60) is True
+
+
+def test_should_supersede_explicit_supersedes_id():
+    old_item = MemoryItem(user_id="u", category="Project", content="Old decision")
+    new_item = MemoryItem(
+        user_id="u",
+        category="Architecture",
+        content="Replacement decision",
+        metadata={"supersedes_id": old_item.id},
+    )
+    assert Memory._should_supersede(new_item, old_item, sim=0.10) is True
+
+
+def test_should_supersede_prose_requires_signal_or_high_sim():
+    old_item = MemoryItem(user_id="u", category="Preference", content="User prefers dark mode theme")
+    sibling = MemoryItem(user_id="u", category="Preference", content="User likes monospace editor fonts")
+    update = MemoryItem(user_id="u", category="Preference", content="User switched to light mode theme")
+
+    assert Memory._should_supersede(sibling, old_item, sim=0.86) is False
+    assert Memory._should_supersede(update, old_item, sim=0.84) is True
+    assert Memory._should_supersede(sibling, old_item, sim=0.93) is True
+
+
+def test_delete_purges_content_from_sqlite_and_wal_files():
+    fd, db_path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    secret_marker = "SECRET_UNIQUE_TOKEN_DELETE_CHECK_987654"
+    try:
+        storage = SQLiteStorage(db_path)
+        item = MemoryItem(
+            user_id="u",
+            category="Project",
+            content=f"Architectural note containing {secret_marker}",
+            embedding=np.ones(8, dtype=np.float32).tolist(),
+        )
+        storage.add_memory(item)
+
+        # Sanity check: marker is physically present before delete
+        raw_before = open(db_path, "rb").read()
+        wal_path = db_path + "-wal"
+        if os.path.exists(wal_path):
+            raw_before += open(wal_path, "rb").read()
+        assert secret_marker.encode("utf-8") in raw_before
+
+        # Delete with purge=True (default)
+        storage.delete_memory(item.id)
+        assert storage.get_memory(item.id) is None
+
+        # Marker must be completely absent from both .db and -wal
+        raw_after = open(db_path, "rb").read()
+        if os.path.exists(wal_path):
+            raw_after += open(wal_path, "rb").read()
+        assert secret_marker.encode("utf-8") not in raw_after
+    finally:
+        for suffix in ("", "-wal", "-shm"):
+            p = db_path + suffix
+            if os.path.exists(p):
+                os.remove(p)

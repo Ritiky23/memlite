@@ -9,6 +9,11 @@ export interface InvariantItem {
     content: string;
     scope: string; // "global" | "file:<path>"
     pattern?: string; // Optional explicit regex/substring pattern for live editor diagnostics
+    files?: string[]; // Optional glob patterns from shared .memlite/rules.json
+    exclude?: string[]; // Optional exclude glob patterns from shared .memlite/rules.json
+    severity?: "error" | "warning"; // Optional severity (defaults to warning in editor unless specified)
+    source?: "local" | "repo";
+    sourcePath?: string;
     status: "ACTIVE" | "SUPERSEDED" | "REVOKED";
     supersededBy?: string;
     revokedReason?: string;
@@ -62,6 +67,7 @@ export interface DatabaseSchema {
 export class MemoryDatabase {
     private dbPath: string;
     private invariantsPath: string;
+    private repoRulesPaths: string[] = [];
     private invariantsListeners: (() => void)[] = [];
     private data: DatabaseSchema;
     private indexedSteps: Set<string> = new Set();
@@ -845,13 +851,118 @@ export class MemoryDatabase {
         return newRule;
     }
 
+    public addRepoInvariant(
+        content: string,
+        ruleType: "NEGATIVE_CONSTRAINT" | "ARCHITECTURAL_DECISION" | "PREFERENCE" = "NEGATIVE_CONSTRAINT",
+        scope: string = "global",
+        severity: "error" | "warning" = "warning"
+    ): InvariantItem | null {
+        const rulesPath = this.repoRulesPaths[0];
+        if (!rulesPath) return null;
+
+        const dir = path.dirname(rulesPath);
+        if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+
+        let parsed: any = { version: 1, rules: [] };
+        if (fs.existsSync(rulesPath)) {
+            const raw = fs.readFileSync(rulesPath, 'utf8').replace(/^\uFEFF/, '');
+            const existing = JSON.parse(raw);
+            if (Array.isArray(existing)) {
+                parsed = { version: 1, rules: existing };
+            } else if (existing && Array.isArray(existing.rules)) {
+                parsed = existing;
+            }
+        }
+
+        const slug = content
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 32) || 'rule';
+        let id = slug;
+        const usedIds = new Set(parsed.rules.map((r: any) => String(r?.id || '')));
+        let suffix = 2;
+        while (usedIds.has(id)) {
+            id = `${slug}-${suffix++}`;
+        }
+
+        const entry: any = {
+            id,
+            content,
+            rule_type: ruleType,
+            scope,
+            severity,
+            status: 'ACTIVE'
+        };
+        parsed.rules.push(entry);
+        fs.writeFileSync(rulesPath, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
+        this.notifyInvariantsChanged();
+
+        return {
+            id,
+            ruleType,
+            content,
+            scope,
+            severity,
+            source: 'repo',
+            sourcePath: rulesPath,
+            status: 'ACTIVE',
+            createdAt: new Date().toISOString()
+        };
+    }
+
     public revokeInvariant(ruleId: string, reason: string = ""): InvariantItem | null {
         const rule = this.data.invariants.find(r => r.id === ruleId);
-        if (!rule) return null;
-        rule.status = "REVOKED";
-        rule.revokedReason = reason;
-        this.save();
-        return rule;
+        if (rule) {
+            rule.status = "REVOKED";
+            rule.revokedReason = reason;
+            this.save();
+            this.notifyInvariantsChanged();
+            return rule;
+        }
+
+        // Also support revoking shared repo rules directly inside .memlite/rules.json
+        for (const rulesPath of this.repoRulesPaths) {
+            if (!rulesPath || !fs.existsSync(rulesPath)) continue;
+            try {
+                const raw = fs.readFileSync(rulesPath, 'utf8').replace(/^\uFEFF/, '');
+                const parsed = JSON.parse(raw);
+                const list = Array.isArray(parsed)
+                    ? parsed
+                    : (parsed && Array.isArray(parsed.rules) ? parsed.rules : []);
+                const idx = list.findIndex((r: any, i: number) => String(r?.id || `repo-rule-${i + 1}`).trim() === ruleId);
+                if (idx === -1) continue;
+
+                list[idx].status = "REVOKED";
+                if (reason) list[idx].revoked_reason = reason;
+                fs.writeFileSync(rulesPath, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
+                this.notifyInvariantsChanged();
+                return {
+                    id: ruleId,
+                    ruleType: list[idx].rule_type || list[idx].ruleType || "NEGATIVE_CONSTRAINT",
+                    content: String(list[idx].content || ""),
+                    scope: String(list[idx].scope || "global"),
+                    pattern: list[idx].pattern ? String(list[idx].pattern) : undefined,
+                    severity: list[idx].severity === 'error' ? 'error' : (list[idx].severity === 'warning' ? 'warning' : undefined),
+                    source: "repo",
+                    sourcePath: rulesPath,
+                    status: "REVOKED",
+                    revokedReason: reason,
+                    createdAt: list[idx].created_at || list[idx].createdAt || ""
+                };
+            } catch (e) {
+                console.error(`MemLite: Error revoking repo rule in ${rulesPath}:`, e);
+            }
+        }
+
+        return null;
+    }
+
+    public setRepoRulesPaths(paths: string[]): void {
+        this.repoRulesPaths = Array.from(new Set(paths.filter(Boolean)));
+        this.notifyInvariantsChanged();
     }
 
     public getActiveInvariants(scope?: string): InvariantItem[] {
@@ -860,16 +971,17 @@ export class MemoryDatabase {
         // Also dynamically load latest from invariants.json (written by Python MCP server)
         if (this.invariantsPath && fs.existsSync(this.invariantsPath)) {
             try {
-                const raw = fs.readFileSync(this.invariantsPath, 'utf8');
+                const raw = fs.readFileSync(this.invariantsPath, 'utf8').replace(/^\uFEFF/, '');
                 const parsed = JSON.parse(raw);
                 if (parsed && typeof parsed === 'object') {
                     Object.values(parsed).forEach((r: any) => {
                         if (r && r.id && !allInvariants.some(existing => existing.id === r.id)) {
                             allInvariants.push({
                                 id: r.id,
-                                ruleType: r.rule_type || "NEGATIVE_CONSTRAINT",
+                                ruleType: r.rule_type || r.ruleType || "NEGATIVE_CONSTRAINT",
                                 content: r.content,
                                 scope: r.scope || "global",
+                                pattern: r.pattern,
                                 status: r.status || "ACTIVE",
                                 createdAt: r.created_at || "",
                                 supersededBy: r.superseded_by,
@@ -880,6 +992,46 @@ export class MemoryDatabase {
                 }
             } catch (e) {
                 console.error("MemLite: Error loading invariants.json:", e);
+            }
+        }
+
+        // Also load shared repo rules from <workspace>/.memlite/rules.json
+        for (const rulesPath of this.repoRulesPaths) {
+            if (!rulesPath || !fs.existsSync(rulesPath)) continue;
+            try {
+                const raw = fs.readFileSync(rulesPath, 'utf8').replace(/^\uFEFF/, '');
+                const parsed = JSON.parse(raw);
+                const list = Array.isArray(parsed)
+                    ? parsed
+                    : (parsed && Array.isArray(parsed.rules) ? parsed.rules : []);
+                list.forEach((r: any, idx: number) => {
+                    if (!r || !r.content) return;
+                    const id = String(r.id || `repo-rule-${idx + 1}`).trim();
+                    if (allInvariants.some(existing => existing.id === id)) return;
+                    const toGlobs = (val: any): string[] | undefined => {
+                        if (!val) return undefined;
+                        if (typeof val === 'string') return [val];
+                        if (Array.isArray(val)) return val.map(String).filter(Boolean);
+                        return undefined;
+                    };
+                    const severityRaw = String(r.severity || '').toLowerCase();
+                    allInvariants.push({
+                        id,
+                        ruleType: r.rule_type || r.ruleType || "NEGATIVE_CONSTRAINT",
+                        content: String(r.content),
+                        scope: String(r.scope || "global"),
+                        pattern: r.pattern ? String(r.pattern) : undefined,
+                        files: toGlobs(r.files),
+                        exclude: toGlobs(r.exclude),
+                        severity: severityRaw === 'error' ? 'error' : (severityRaw === 'warning' ? 'warning' : undefined),
+                        source: "repo",
+                        sourcePath: rulesPath,
+                        status: String(r.status || "ACTIVE").toUpperCase() as InvariantItem["status"],
+                        createdAt: r.created_at || r.createdAt || ""
+                    });
+                });
+            } catch (e) {
+                console.error(`MemLite: Error loading repo rules from ${rulesPath}:`, e);
             }
         }
 
@@ -1385,7 +1537,7 @@ export class MemoryDatabase {
         return {
             nodes: visualNodes,
             links: visualLinks,
-            invariants: this.data.invariants,
+            invariants: this.getActiveInvariants(),
             fileActions: this.data.fileActions
         };
     }
