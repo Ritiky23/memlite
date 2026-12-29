@@ -125,8 +125,18 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('memlite.copyDiagnosticInvariant', async (message: string) => {
             await stageContextToChat(
                 `Please fix this violation:\n${message}`,
-                '🔒 MemLite Invariant'
+                'MemLite Invariant'
             );
+        })
+    );
+    context.subscriptions.push(
+        vscode.commands.registerCommand('memlite.ignoreDiagnosticLine', async (uri: vscode.Uri, line: number) => {
+            const doc = await vscode.workspace.openTextDocument(uri);
+            const targetLine = doc.lineAt(line);
+            const commentPrefix = doc.fileName.endsWith('.py') ? '# memlite-ignore' : '// memlite-ignore';
+            const edit = new vscode.WorkspaceEdit();
+            edit.insert(uri, targetLine.range.end, ` ${commentPrefix}`);
+            await vscode.workspace.applyEdit(edit);
         })
     );
 

@@ -5,7 +5,7 @@ import logging
 from typing import Dict, Any, Optional
 from memlite.memory import Memory
 from memlite.invariants import InvariantsLedger
-from memlite.provenance import ProvenanceTracker
+from memlite.provenance import ProvenanceTracker, capture_memory_freshness, evaluate_memory_freshness
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
 logger = logging.getLogger("memlite-mcp")
@@ -146,6 +146,12 @@ class MemLiteMCPServer:
                             "description": "Optional topic keywords."
                         },
                         "project": {"type": "string", "description": "Project/workspace name."},
+                        "evidence": {
+                            "type": "string",
+                            "enum": ["verified", "inferred"],
+                            "description": "Whether this fact is backed by code/files/tests ('verified') or an unverified hypothesis ('inferred')."
+                        },
+                        "workspace_root": {"type": "string", "description": "Optional workspace root used to stamp git_commit and symbol/file hashes."},
                         "supersedes_id": {"type": "string", "description": "Optional old memory ID superseded by this memory."}
                     },
                     "required": ["title", "description"]
@@ -189,7 +195,7 @@ class MemLiteMCPServer:
             },
             {
                 "name": "search_memory",
-                "description": "Search long-term memories using hybrid semantic vector, keyword search, and cognitive spreading activation.",
+                "description": "Search long-term memories using hybrid semantic vector, keyword search, and cognitive spreading activation. Defaults to compact progressive-disclosure index (use get_memories(ids=[...]) to unfold full details).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -205,6 +211,14 @@ class MemLiteMCPServer:
                             "type": "string",
                             "description": "Filter by specific category."
                         },
+                        "compact": {
+                            "type": "boolean",
+                            "description": "Return a token-efficient index (id, title, category, freshness, files) instead of full bodies. Defaults to true."
+                        },
+                        "workspace_root": {
+                            "type": "string",
+                            "description": "Optional workspace root used to verify live symbol/file freshness."
+                        },
                         "graph_hops": {
                             "type": "integer",
                             "description": "Max associative hops across knowledge graph (default: 1)."
@@ -215,6 +229,25 @@ class MemLiteMCPServer:
                         }
                     },
                     "required": ["query"]
+                }
+            },
+            {
+                "name": "get_memories",
+                "description": "Unfold full details and live freshness checks for specific memory IDs returned by compact search_memory.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Memory IDs to fetch full details for."
+                        },
+                        "workspace_root": {
+                            "type": "string",
+                            "description": "Optional workspace root used to verify live symbol/file freshness."
+                        }
+                    },
+                    "required": ["ids"]
                 }
             },
             {
@@ -473,6 +506,46 @@ class MemLiteMCPServer:
                 graph_hops=arguments.get("graph_hops", 1),
                 dedup=arguments.get("dedup", False)
             )
+            ws_root = arguments.get("workspace_root")
+            compact = arguments.get("compact", True)
+            index_items = []
+            for detail in res.get("details") or []:
+                meta = detail.get("metadata") or {}
+                check = evaluate_memory_freshness(meta, ws_root)
+                detail["freshness"] = check["freshness"]
+                if check["changed"]:
+                    detail["changed_targets"] = check["changed"]
+                if meta.get("evidence"):
+                    detail["evidence"] = meta["evidence"]
+
+                raw_title = meta.get("title") or (detail.get("content") or "")[:72]
+                entry: Dict[str, Any] = {
+                    "id": detail.get("id"),
+                    "title": raw_title,
+                    "category": detail.get("category"),
+                    "freshness": check["freshness"],
+                    "score": detail.get("score"),
+                }
+                if meta.get("evidence"):
+                    entry["evidence"] = meta["evidence"]
+                if meta.get("files_touched"):
+                    entry["files"] = meta["files_touched"][:4]
+                if meta.get("symbols"):
+                    entry["symbols"] = meta["symbols"][:6]
+                if check["changed"]:
+                    entry["changed_targets"] = check["changed"]
+                index_items.append(entry)
+
+            if compact:
+                payload = {
+                    "mode": "compact",
+                    "confidence": res.get("confidence", 0.0),
+                    "results": index_items,
+                    "hint": "Call get_memories(ids=[...]) to unfold full descriptions.",
+                }
+                return {
+                    "content": [{"type": "text", "text": json.dumps(payload, separators=(",", ":"))}]
+                }
             return {
                 "content": [
                     {
@@ -481,6 +554,44 @@ class MemLiteMCPServer:
                     }
                 ]
             }
+        elif name == "get_memories":
+            ids = [str(i) for i in (arguments.get("ids") or []) if i]
+            ws_root = arguments.get("workspace_root")
+            if not ids:
+                return {"content": [{"type": "text", "text": json.dumps({"memories": []})}]}
+            placeholders = ",".join("?" for _ in ids)
+            with self.memory.storage._conn() as conn:
+                rows = conn.execute(
+                    f"""
+                    SELECT id, content, category, importance, tags, session_id, created_at, is_archived, superseded_by, metadata
+                    FROM memories
+                    WHERE user_id = ? AND id IN ({placeholders})
+                    """,
+                    [self.user_id, *ids],
+                ).fetchall()
+            out = []
+            for row in rows:
+                meta = json.loads(row["metadata"]) if row["metadata"] else {}
+                check = evaluate_memory_freshness(meta, ws_root)
+                item = {
+                    "id": row["id"],
+                    "title": meta.get("title") or (row["content"] or "")[:72],
+                    "description": meta.get("description") or row["content"],
+                    "category": row["category"],
+                    "importance": row["importance"],
+                    "created_at": row["created_at"],
+                    "is_archived": bool(row["is_archived"]),
+                    "superseded_by": row["superseded_by"],
+                    "freshness": check["freshness"],
+                    "evidence": meta.get("evidence"),
+                    "git_commit": meta.get("git_commit"),
+                    "files": meta.get("files_touched") or [],
+                    "symbols": meta.get("symbols") or [],
+                }
+                if check["changed"]:
+                    item["changed_targets"] = check["changed"]
+                out.append(item)
+            return {"content": [{"type": "text", "text": json.dumps({"memories": out}, indent=2)}]}
         elif name == "link_memories":
             rel = self.memory.link(
                 source_id=arguments["source_id"],
@@ -651,13 +762,18 @@ class MemLiteMCPServer:
             symbols = [str(s) for s in (arguments.get("symbols") or []) if s]
             extra_tags = [str(t) for t in (arguments.get("tags") or []) if t]
             project = str(arguments.get("project") or "ALL")
+            ws_root = arguments.get("workspace_root")
+            freshness_stamp = capture_memory_freshness(files, symbols, ws_root)
+            evidence = arguments.get("evidence") or (
+                "verified" if (freshness_stamp["file_hashes"] or freshness_stamp["symbol_hashes"]) else "inferred"
+            )
             body = f"{title}: {description}" if title and description and title != description else (description or title)
             content = f"[{project}] {body}" if project != "ALL" else body
             tags = list(dict.fromkeys([project, category, *extra_tags, *[os.path.basename(f) for f in files[:4]]]))
             mem_item = self.memory.add(
                 content=content,
                 user_id=self.user_id,
-                importance=0.85,
+                importance=0.85 if evidence == "verified" else 0.55,
                 category=category,
                 tags=tags,
                 anchors={"where": files[:8], "what": symbols[:12]},
@@ -668,6 +784,10 @@ class MemLiteMCPServer:
                     "files_touched": files[:8],
                     "symbols": symbols[:12],
                     "tags": extra_tags,
+                    "evidence": evidence,
+                    "git_commit": freshness_stamp["git_commit"],
+                    "file_hashes": freshness_stamp["file_hashes"],
+                    "symbol_hashes": freshness_stamp["symbol_hashes"],
                     "source": "mcp_curator",
                 },
             )

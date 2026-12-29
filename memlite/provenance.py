@@ -8,9 +8,178 @@ import os
 import hashlib
 import json
 import re
+import subprocess
 from dataclasses import dataclass, asdict, field
 from datetime import datetime, timezone
 from typing import List, Dict, Optional, Any, Tuple
+
+
+def get_git_commit(workspace_root: Optional[str] = None) -> Optional[str]:
+    """Return short HEAD commit SHA if inside a git repository, else None."""
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=workspace_root or os.getcwd(),
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        sha = res.stdout.strip()
+        return sha if res.returncode == 0 and sha else None
+    except Exception:
+        return None
+
+
+def _extract_symbol_block(content: str, symbol: str, is_python: bool = False) -> Optional[str]:
+    """Extract the declaration block for a symbol without parsing full ASTs."""
+    lines = content.replace("\r\n", "\n").split("\n")
+    escaped = re.escape(symbol)
+    decl_re = re.compile(
+        rf"(?:^|\s)(?:def|class|function|const|let|var|interface|type|public|private|protected|static|async|func|fn)\s+{escaped}\b"
+        rf"|^\s*{escaped}\s*\("
+    )
+    start_idx = None
+    for idx, line in enumerate(lines):
+        if decl_re.search(line):
+            start_idx = idx
+            break
+    if start_idx is None:
+        return None
+
+    if is_python:
+        base_indent = len(lines[start_idx]) - len(lines[start_idx].lstrip())
+        end_idx = start_idx + 1
+        while end_idx < len(lines) and end_idx < start_idx + 200:
+            raw = lines[end_idx]
+            if raw.strip() and not raw.lstrip().startswith("#"):
+                indent = len(raw) - len(raw.lstrip())
+                if indent <= base_indent:
+                    break
+            end_idx += 1
+        return "\n".join(lines[start_idx:end_idx]).strip()
+
+    # Brace-balanced extraction for TS/JS/Go/Rust/Java/C-like languages
+    depth = 0
+    seen_brace = False
+    end_idx = start_idx
+    while end_idx < len(lines) and end_idx < start_idx + 250:
+        line = lines[end_idx]
+        if "{" in line:
+            seen_brace = True
+        depth += line.count("{") - line.count("}")
+        end_idx += 1
+        if seen_brace and depth <= 0:
+            break
+    if not seen_brace:
+        end_idx = min(len(lines), start_idx + 25)
+    return "\n".join(lines[start_idx:end_idx]).strip()
+
+
+def compute_symbol_sha256(abs_path: str, symbol: str) -> Optional[str]:
+    """Compute a normalized SHA-256 fingerprint for a single symbol inside a file."""
+    if not symbol or not os.path.exists(abs_path) or os.path.isdir(abs_path):
+        return None
+    try:
+        with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
+            content = f.read()
+        block = _extract_symbol_block(content, symbol, is_python=abs_path.lower().endswith(".py"))
+        if not block:
+            return None
+        return hashlib.sha256(block.encode("utf-8")).hexdigest()[:16]
+    except Exception:
+        return None
+
+
+def _resolve_candidate_path(file_path: str, workspace_root: Optional[str]) -> str:
+    norm = file_path.replace("/", os.sep).replace("\\", os.sep)
+    if os.path.isabs(norm):
+        return norm
+    base = workspace_root or os.getcwd()
+    return os.path.join(base, norm)
+
+
+def capture_memory_freshness(
+    files: List[str],
+    symbols: List[str],
+    workspace_root: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Stamp git_commit, file_hashes, and symbol_hashes for a curated memory."""
+    root = workspace_root or os.getcwd()
+    file_hashes: Dict[str, str] = {}
+    symbol_hashes: Dict[str, str] = {}
+
+    for raw_f in (files or [])[:8]:
+        norm_f = str(raw_f).replace("\\", "/")
+        abs_f = _resolve_candidate_path(norm_f, root)
+        if not os.path.exists(abs_f) or os.path.isdir(abs_f):
+            continue
+        f_sha = ProvenanceTracker.compute_file_sha256(abs_f)
+        if f_sha:
+            file_hashes[norm_f] = f_sha
+        for sym in (symbols or [])[:12]:
+            s_sha = compute_symbol_sha256(abs_f, str(sym))
+            if s_sha:
+                symbol_hashes[f"{norm_f}::{sym}"] = s_sha
+
+    return {
+        "git_commit": get_git_commit(root),
+        "file_hashes": file_hashes,
+        "symbol_hashes": symbol_hashes,
+    }
+
+
+def evaluate_memory_freshness(
+    metadata: Dict[str, Any],
+    workspace_root: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Zero-LLM freshness check comparing stored symbol/file hashes against disk.
+    Prefers symbol_hashes over whole-file hashes so unrelated edits in the same
+    file do not cause false NEEDS_REVIEW warnings.
+    """
+    root = workspace_root or os.getcwd()
+    symbol_hashes: Dict[str, str] = (metadata or {}).get("symbol_hashes") or {}
+    file_hashes: Dict[str, str] = (metadata or {}).get("file_hashes") or {}
+
+    if not symbol_hashes and not file_hashes:
+        return {"freshness": "UNKNOWN", "changed": []}
+
+    changed: List[str] = []
+    checked = 0
+
+    if symbol_hashes:
+        for key, saved_sha in symbol_hashes.items():
+            if "::" not in key:
+                continue
+            rel_f, sym = key.split("::", 1)
+            abs_f = _resolve_candidate_path(rel_f, root)
+            if not os.path.exists(abs_f):
+                changed.append(f"{rel_f}::{sym} (file missing)")
+                checked += 1
+                continue
+            cur_sha = compute_symbol_sha256(abs_f, sym)
+            checked += 1
+            if cur_sha is None:
+                changed.append(f"{rel_f}::{sym} (symbol missing)")
+            elif cur_sha != saved_sha:
+                changed.append(f"{rel_f}::{sym}")
+    else:
+        for rel_f, saved_sha in file_hashes.items():
+            abs_f = _resolve_candidate_path(rel_f, root)
+            checked += 1
+            if not os.path.exists(abs_f):
+                changed.append(f"{rel_f} (missing)")
+                continue
+            cur_sha = ProvenanceTracker.compute_file_sha256(abs_f)
+            if cur_sha and cur_sha != saved_sha:
+                changed.append(rel_f)
+
+    if checked == 0:
+        return {"freshness": "UNKNOWN", "changed": []}
+    return {
+        "freshness": "NEEDS_REVIEW" if changed else "FRESH",
+        "changed": changed,
+    }
 
 
 @dataclass

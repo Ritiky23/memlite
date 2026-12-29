@@ -2228,3 +2228,28 @@ html, body {
     border-top: 1px solid rgba(255, 255, 255, 0.07);
     box-shadow: none;
 }
+
+.starter-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+}
+
+.starter-pill {
+    background: #15171d;
+    color: #d4d4d8;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-family: var(--font-mono);
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.starter-pill:hover {
+    background: #1f222b;
+    color: #f4f4f5;
+    border-color: rgba(255, 255, 255, 0.22);
+}

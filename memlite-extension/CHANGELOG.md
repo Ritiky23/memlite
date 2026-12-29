@@ -2,6 +2,16 @@
 
 All notable changes to the **MemLite** extension are documented in this file.
 
+## [2.5.4] - 2026-12-27
+
+### Inline Escape Hatch & Onboarding Polish
+- **Inline `memlite-ignore` Support (`invariantDiagnostics.ts`, `extension.ts`)**: Silence individual lines (same line or preceding line) with `// memlite-ignore` or `# memlite-ignore`, plus a 1-click lightbulb Quick Fix (**`Ignore this line (memlite-ignore)`**).
+- **1-Click Starter Rule Pills (`graph.js`, `graph.css`)**: Added preset constraint pills (`Avoid console.log`, `Never use axios`, `Never use fetch`, `Never use Pytorch`) to the `Active Invariants` empty state for instant onboarding.
+
+### Symbol-Level Freshness & Progressive Disclosure
+- **Zero-LLM Freshness Tracking (`provenance.py`, `mcp_server.py`, `bridge.py`)**: Stamps memories with `git_commit`, `file_hashes`, and symbol-body `symbol_hashes` plus `verified`/`inferred` evidence levels, reporting `FRESH`, `NEEDS_REVIEW`, or `UNKNOWN` on retrieval.
+- **Compact Index + On-Demand Fetch (`mcp_server.py`)**: `search_memory` now defaults to `compact=True` for token-budgeted progressive disclosure, paired with the new `get_memories(ids)` MCP tool to fetch full details on demand.
+
 ## [2.5.3] - 2026-12-27
 
 ### Clean Monochrome Overview & Curated Memory Fixes

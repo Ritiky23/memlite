@@ -48,6 +48,10 @@ function scopeMatchesFile(scope: string, filePath: string): boolean {
     );
 }
 
+function hasInlineIgnore(lineText: string): boolean {
+    return /memlite-ignore\b/i.test(lineText);
+}
+
 function isCommentLine(trimmed: string): boolean {
     return (
         trimmed.startsWith('//') ||
@@ -186,6 +190,10 @@ export class MemLiteInvariantDiagnostics implements vscode.Disposable {
             const trimmed = lineText.trim();
             if (!trimmed) continue;
 
+            // Respect inline `memlite-ignore` on this line or the immediately preceding line
+            if (hasInlineIgnore(lineText)) continue;
+            if (lineIdx > 0 && hasInlineIgnore(document.lineAt(lineIdx - 1).text)) continue;
+
             const isComment = isCommentLine(trimmed);
             for (const rule of applicable) {
                 if (isComment && !rule.explicitPattern) continue;
@@ -239,7 +247,7 @@ export class MemLiteInvariantCodeActionProvider implements vscode.CodeActionProv
         for (const diag of context.diagnostics) {
             if (diag.source !== 'MemLite') continue;
             const fix = new vscode.CodeAction(
-                '🧠 Copy MemLite Invariant for AI Agent',
+                'Copy MemLite Invariant for AI Agent',
                 vscode.CodeActionKind.QuickFix
             );
             fix.diagnostics = [diag];
@@ -249,6 +257,18 @@ export class MemLiteInvariantCodeActionProvider implements vscode.CodeActionProv
                 arguments: [diag.message],
             };
             actions.push(fix);
+
+            const ignoreFix = new vscode.CodeAction(
+                'Ignore this line (memlite-ignore)',
+                vscode.CodeActionKind.QuickFix
+            );
+            ignoreFix.diagnostics = [diag];
+            ignoreFix.command = {
+                command: 'memlite.ignoreDiagnosticLine',
+                title: 'Ignore this line (memlite-ignore)',
+                arguments: [_document.uri, diag.range.start.line],
+            };
+            actions.push(ignoreFix);
         }
         return actions;
     }

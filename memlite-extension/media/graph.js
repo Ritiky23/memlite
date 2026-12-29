@@ -1197,11 +1197,33 @@
             if (countInvariants) countInvariants.innerText = activeInvariants.length;
 
             if (activeInvariants.length === 0) {
+                const presets = [
+                    { label: 'Avoid console.log', content: 'Avoid console.log' },
+                    { label: 'Never use axios', content: 'Never use axios' },
+                    { label: 'Never use fetch', content: 'Never use fetch' },
+                    { label: 'Never use Pytorch', content: 'Never use Pytorch' },
+                ];
                 colCardsInvariants.innerHTML = `
                     <div class="overview-empty">
-                        No active invariants yet. Click <strong>+ Add Rule</strong> to enforce a constraint with live editor squiggles.
+                        <div>No active invariants yet. Click <strong>+ Add Rule</strong> or start with a 1-click preset:</div>
+                        <div class="starter-pills">
+                            ${presets.map(p => `<button type="button" class="starter-pill" data-rule="${escapeHtml(p.content)}">${escapeHtml(p.label)}</button>`).join('')}
+                        </div>
                     </div>
                 `;
+                colCardsInvariants.querySelectorAll('.starter-pill').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        if (vscode) {
+                            vscode.postMessage({
+                                type: 'addInvariant',
+                                ruleType: 'NEGATIVE_CONSTRAINT',
+                                content: btn.dataset.rule,
+                                scope: 'global',
+                            });
+                            showToast(`Added rule: ${btn.dataset.rule}`);
+                        }
+                    });
+                });
             } else {
                 activeInvariants.forEach(inv => {
                     const card = document.createElement('div');

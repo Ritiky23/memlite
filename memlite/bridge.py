@@ -5,6 +5,7 @@ import sys
 from typing import Any, Dict, List, Optional
 
 from memlite.memory import Memory
+from memlite.provenance import evaluate_memory_freshness
 
 logging.basicConfig(
     level=logging.INFO,
@@ -163,6 +164,7 @@ class MemLiteBridge:
             if meta.get("source") in ("mcp_curator", "ide_curator"):
                 score += 0.30
 
+            fresh = evaluate_memory_freshness(meta, params.get("workspaceRoot"))
             scored.append({
                 "id": res.id,
                 "content": _clean_text(res.content, 240),
@@ -170,6 +172,9 @@ class MemLiteBridge:
                 "score": round(score, 4),
                 "files": meta.get("files_touched") or [],
                 "symbols": meta.get("symbols") or [],
+                "freshness": fresh["freshness"],
+                "changedTargets": fresh["changed"],
+                "evidence": meta.get("evidence"),
             })
 
         # 3. Also pull direct FTS5/basename matches for 1-hop imported files if not already included
