@@ -26,6 +26,35 @@ class CognitiveGraphEngine:
         self.storage = storage
 
     _REF_IDENTITY_KEYS = ("source_id", "record_id", "decision_id", "doc_id", "adr_id", "id", "slug")
+    _SUPERSEDES_REF_KEYS = frozenset(("supersedes", "replaces", "replaced", "deprecated", "obsoletes", "retires", "superseded"))
+
+    @classmethod
+    def _ref_appears_under_supersedes(cls, node: Any, ref: str, in_supersedes: bool = False) -> bool:
+        """Return True if ref appears anywhere inside a supersedes/replaces JSON branch."""
+        if isinstance(node, str):
+            return in_supersedes and ref in node
+        if isinstance(node, list):
+            return any(cls._ref_appears_under_supersedes(el, ref, in_supersedes) for el in node)
+        if isinstance(node, dict):
+            for k, v in node.items():
+                next_flag = in_supersedes or (str(k).strip().lower() in cls._SUPERSEDES_REF_KEYS)
+                if cls._ref_appears_under_supersedes(v, ref, next_flag):
+                    return True
+        return False
+
+    @classmethod
+    def _classify_id_reference(cls, citing_text: str, ref: str) -> RelationType:
+        """Classify a verbatim ID citation as SUPERSEDES vs active CAUSAL reference."""
+        raw = (citing_text or "").strip()
+        if raw.startswith("{") and raw.endswith("}"):
+            try:
+                parsed = json.loads(raw)
+            except (ValueError, TypeError):
+                parsed = None
+            if isinstance(parsed, (dict, list)):
+                if cls._ref_appears_under_supersedes(parsed, ref):
+                    return RelationType.SUPERSEDES
+        return RelationType.CAUSAL
 
     @classmethod
     def _extract_identifier_values(cls, item: MemoryItem) -> List[str]:
@@ -173,38 +202,46 @@ class CognitiveGraphEngine:
                 )
                 new_relations.append(rel)
 
-        # 4. Explicit ID Cross-Reference Linking (CAUSAL)
+        # 4. Explicit ID Cross-Reference Linking (CAUSAL or SUPERSEDES)
         #    When one record verbatim cites another record's identifier
-        #    (e.g. an approval record citing an ADR/RFC/PR ID), connect them directly.
+        #    (e.g. an approval record citing an ADR/RFC/PR ID), connect them with
+        #    a typed edge: SUPERSEDES for replacement branches, CAUSAL for active refs.
         new_ids = self._extract_identifier_values(new_item)
         new_text = new_item.content or ""
         linked_ref_pairs: Set[str] = set()
         for target in existing_active:
             target_text = target.content or ""
             matched_ref: Optional[str] = None
+            rel_type = RelationType.CAUSAL
+            edge_src, edge_dst = new_item.id, target.id
             for ref in self._extract_identifier_values(target):
                 if ref in new_text:
                     matched_ref = ref
+                    rel_type = self._classify_id_reference(new_text, ref)
+                    edge_src, edge_dst = new_item.id, target.id
                     break
             if not matched_ref:
                 for ref in new_ids:
                     if ref in target_text:
                         matched_ref = ref
+                        rel_type = self._classify_id_reference(target_text, ref)
+                        edge_src, edge_dst = target.id, new_item.id
                         break
             if matched_ref and target.id not in linked_ref_pairs:
                 linked_ref_pairs.add(target.id)
+                is_supersede = (rel_type == RelationType.SUPERSEDES)
                 new_relations.append(MemoryRelation(
                     id=str(uuid.uuid4()),
                     user_id=new_item.user_id,
-                    source_id=new_item.id,
-                    target_id=target.id,
-                    relation_type=RelationType.CAUSAL,
-                    weight=1.0,
+                    source_id=edge_src,
+                    target_id=edge_dst,
+                    relation_type=rel_type,
+                    weight=0.9 if is_supersede else 1.0,
                     confidence=1.0,
                     created_at=now,
                     last_activated_at=now,
                     activation_count=1,
-                    metadata={"explicit_ref": matched_ref}
+                    metadata={"explicit_ref": matched_ref, "ref_kind": "supersedes" if is_supersede else "reference"}
                 ))
 
         # Batch persist the newly created relations
@@ -261,30 +298,46 @@ class CognitiveGraphEngine:
         results: Dict[str, Tuple[float, int, str]] = {}
         # Track best energy and shortest hop per node
         activated_energy: Dict[str, float] = dict(seed_scores)
+        # Track strongest incoming neighbor activation separately so seed nodes
+        # still receive support from higher-scoring neighbors (instead of being
+        # penalized relative to non-seed hop=1 nodes).
+        incoming_energy: Dict[str, float] = {}
         hop_map: Dict[str, int] = {k: 0 for k in seed_scores}
         via_map: Dict[str, str] = {k: "seed" for k in seed_scores}
 
         G = self.build_networkx_graph(user_id)
 
-        if G is not None:
-            # NetworkX Spreading Activation
+        # Track directed edge polarity identically for both NetworkX and pure-Python paths:
+        # Never boost a replaced/superseded target by traversing forward along SUPERSEDES.
+        # Reverse traversal (replaced target -> superseding record) IS allowed so hitting
+        # an old note surfaces its replacement record.
+        # Explicit ID citation edges (CAUSAL) outweigh fuzzy ENTITY/SIMILAR overlap.
+        edge_type_mult = {
+            "CAUSAL": 1.0,
+            "SUPERSEDES": 0.95,
+            "CO_RECALLED": 0.50,
+            "PRECEDES": 0.50,
+            "ENTITY": 0.45,
+            "SIMILAR": 0.45,
+        }
+
+        def _run_activation_step(get_neighbors_fn):
             current_frontier = set(seed_scores.keys())
             for hop in range(1, max_hops + 1):
                 next_frontier: Set[str] = set()
                 for u in current_frontier:
-                    if u not in G:
-                        continue
                     u_energy = activated_energy.get(u, 0.0)
                     if u_energy <= 0.05:
                         continue
-
-                    for v in G.neighbors(u):
-                        edge_data = G.get_edge_data(u, v, default={})
-                        w = edge_data.get("weight", 1.0)
-                        conf = edge_data.get("confidence", 1.0)
-                        rel_type = edge_data.get("relation_type", "SIMILAR")
-
-                        transferred_energy = u_energy * w * conf * decay
+                    for v, w, conf, rel_type, is_reverse in get_neighbors_fn(u):
+                        if rel_type == "SUPERSEDES" and not is_reverse:
+                            continue
+                        type_factor = edge_type_mult.get(rel_type, 0.5)
+                        transferred_energy = u_energy * w * conf * decay * type_factor
+                        if transferred_energy > incoming_energy.get(v, 0.0):
+                            incoming_energy[v] = transferred_energy
+                            if hop_map.get(v, 0) == 0:
+                                via_map[v] = rel_type
                         if transferred_energy > activated_energy.get(v, 0.0):
                             activated_energy[v] = transferred_energy
                             hop_map[v] = hop
@@ -293,34 +346,21 @@ class CognitiveGraphEngine:
                 current_frontier = next_frontier
                 if not current_frontier:
                     break
+
+        relations = self.storage.get_relations(user_id=user_id)
+        adj: Dict[str, List[Tuple[str, float, float, str, bool]]] = {}
+        for r in relations:
+            rel_str = r.relation_type.value if hasattr(r.relation_type, "value") else str(r.relation_type)
+            adj.setdefault(r.source_id, []).append((r.target_id, r.weight, r.confidence, rel_str, False))
+            adj.setdefault(r.target_id, []).append((r.source_id, r.weight * 0.9, r.confidence, rel_str, True))
+
+        if G is not None:
+            _run_activation_step(lambda u: adj.get(u, []) if u in G else [])
         else:
-            # Pure Python fallback spreading activation if networkx is missing
-            relations = self.storage.get_relations(user_id=user_id)
-            adj: Dict[str, List[Tuple[str, float, float, str]]] = {}
-            for r in relations:
-                rel_str = r.relation_type.value if hasattr(r.relation_type, "value") else str(r.relation_type)
-                adj.setdefault(r.source_id, []).append((r.target_id, r.weight, r.confidence, rel_str))
-                adj.setdefault(r.target_id, []).append((r.source_id, r.weight * 0.9, r.confidence, rel_str))
+            _run_activation_step(lambda u: adj.get(u, []))
 
-            current_frontier = set(seed_scores.keys())
-            for hop in range(1, max_hops + 1):
-                next_frontier = set()
-                for u in current_frontier:
-                    u_energy = activated_energy.get(u, 0.0)
-                    if u_energy <= 0.05:
-                        continue
-                    for v, w, conf, rel_type in adj.get(u, []):
-                        transferred_energy = u_energy * w * conf * decay
-                        if transferred_energy > activated_energy.get(v, 0.0):
-                            activated_energy[v] = transferred_energy
-                            hop_map[v] = hop
-                            via_map[v] = rel_type
-                            next_frontier.add(v)
-                current_frontier = next_frontier
-                if not current_frontier:
-                    break
-
-        for mem_id, energy in activated_energy.items():
+        for mem_id in set(activated_energy.keys()) | set(incoming_energy.keys()):
+            energy = incoming_energy.get(mem_id, 0.0) if hop_map.get(mem_id, 0) == 0 else activated_energy.get(mem_id, 0.0)
             results[mem_id] = (round(energy, 4), hop_map.get(mem_id, 0), via_map.get(mem_id, "direct"))
 
         return results

@@ -1,5 +1,5 @@
 import os
-from typing import Optional, Dict
+from typing import Optional, Dict, List
 from pydantic import BaseModel, Field, ConfigDict
 
 class MemLiteConfig(BaseModel):
@@ -36,6 +36,18 @@ class MemLiteConfig(BaseModel):
     similarity_weight: float = 0.5
     importance_weight: float = 0.1
     recency_weight: float = 0.1
+
+    # Optional caller-supplied identity keys for update_existing deduplication/superseding
+    # (e.g. ["ref", "ticket_id"]). Merged ahead of MemLite's built-in defaults.
+    identity_keys: Optional[List[str]] = None
+
+    # Optional two-stage local cross-encoder reranking (requires fastembed rerank support)
+    reranker_enabled: bool = Field(
+        default_factory=lambda: os.environ.get("MEMLITE_RERANKER_ENABLED", "0").lower() in ("1", "true", "yes")
+    )
+    reranker_model: str = Field(
+        default_factory=lambda: os.environ.get("MEMLITE_RERANKER_MODEL", "BAAI/bge-reranker-base")
+    )
     
     # Forgetting & decay parameters
     # Default decay_rate per day (0.005 = ~0.5% per day)

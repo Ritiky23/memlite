@@ -208,11 +208,14 @@ class Memory:
         "new", "old", "same", "each", "every", "other", "one", "main",
         "owner", "is", "are", "was", "were", "has", "have", "runs", "uses",
     }
+    _ENV_WORDS = (
+        "production", "prod", "staging", "stage", "testing", "test",
+        "dev", "development", "local", "ci", "sandbox", "demo",
+    )
     _SCOPE_WORDS = (
-        "analytics", "reporting", "staging", "testing", "test", "dev", "development",
-        "local", "ci", "sandbox", "demo", "benchmark", "batch", "offline", "mobile",
+        "analytics", "reporting", "batch", "offline", "mobile",
         "desktop", "internal", "admin", "legacy", "maintenance", "greenfield",
-        "production", "prod", "debugging", "payments",
+        "debugging", "payments",
     )
     _OPPOSING_PAIRS = (
         ("dark", "light"),
@@ -226,10 +229,18 @@ class Memory:
     )
 
     @classmethod
-    def _extract_record_identity(cls, item: MemoryItem) -> Optional[str]:
-        """Extract an explicit record identity key from metadata or JSON content."""
+    def _extract_record_identity(
+        cls,
+        item: MemoryItem,
+        identity_keys: Optional[List[str]] = None,
+    ) -> Optional[str]:
+        """Extract an explicit record identity key from metadata or JSON content.
+
+        Caller-supplied identity_keys are checked before MemLite's built-in defaults.
+        """
+        keys = tuple(dict.fromkeys(list(identity_keys or ()) + list(cls._IDENTITY_KEYS)))
         meta = item.metadata or {}
-        for k in cls._IDENTITY_KEYS:
+        for k in keys:
             val = meta.get(k)
             if val is not None and str(val).strip():
                 return f"{k}:{str(val).strip().lower()}"
@@ -241,7 +252,7 @@ class Memory:
             except (ValueError, TypeError):
                 return None
             if isinstance(parsed, dict):
-                for k in cls._IDENTITY_KEYS:
+                for k in keys:
                     val = parsed.get(k)
                     if val is not None and str(val).strip():
                         return f"{k}:{str(val).strip().lower()}"
@@ -295,9 +306,15 @@ class Memory:
             return False
         new_tokens = set(re.findall(r"[a-z]+", new_lower))
         old_tokens = set(re.findall(r"[a-z]+", old_lower))
+        # Disjoint environments (e.g. 'production' vs 'staging') for the same service
+        # must ALWAYS coexist, even when both share service words like 'payments'.
+        new_envs = {w for w in cls._ENV_WORDS if w in new_tokens}
+        old_envs = {w for w in cls._ENV_WORDS if w in old_tokens}
+        if new_envs and old_envs and new_envs.isdisjoint(old_envs):
+            return True
         new_scopes = {w for w in cls._SCOPE_WORDS if w in new_tokens}
         old_scopes = {w for w in cls._SCOPE_WORDS if w in old_tokens}
-        # Disjoint explicit scopes (e.g. 'analytics' vs 'production') -> do not overwrite
+        # Disjoint explicit scopes (e.g. 'analytics' vs 'reporting') -> do not overwrite
         if new_scopes and old_scopes and new_scopes.isdisjoint(old_scopes):
             return True
         # Disjoint named projects (e.g. 'project Red' vs 'project Blue') -> do not overwrite
@@ -312,15 +329,22 @@ class Memory:
         if new_projects and old_projects and new_projects.isdisjoint(old_projects):
             return True
         # New memory introduces a narrower leading scope ("For <scope> ...") absent from old
+        all_scope_words = cls._ENV_WORDS + cls._SCOPE_WORDS
         lead_match = re.match(r"^\s*(?:for|in|during)\s+([a-z0-9\s\-]{3,40}?)[,;]", new_lower)
         if lead_match:
-            lead_scopes = {w for w in cls._SCOPE_WORDS if w in re.findall(r"[a-z]+", lead_match.group(1))}
+            lead_scopes = {w for w in all_scope_words if w in re.findall(r"[a-z]+", lead_match.group(1))}
             if lead_scopes and lead_scopes.isdisjoint(old_tokens):
                 return True
         return False
 
     @classmethod
-    def _should_supersede(cls, new_item: MemoryItem, existing: MemoryItem, sim: float) -> bool:
+    def _should_supersede(
+        cls,
+        new_item: MemoryItem,
+        existing: MemoryItem,
+        sim: float,
+        identity_keys: Optional[List[str]] = None,
+    ) -> bool:
         """Decide whether new_item should supersede existing.
 
         Avoids retiring valid sibling decisions on the same topic just because
@@ -331,8 +355,8 @@ class Memory:
             return True
 
         # 2. Structured record identity comparison
-        new_id = cls._extract_record_identity(new_item)
-        old_id = cls._extract_record_identity(existing)
+        new_id = cls._extract_record_identity(new_item, identity_keys=identity_keys)
+        old_id = cls._extract_record_identity(existing, identity_keys=identity_keys)
         if new_id is not None and old_id is not None:
             if new_id != old_id:
                 return False
@@ -379,7 +403,8 @@ class Memory:
         anchors: Optional[Union[UniversalAnchors, Dict[str, Any]]] = None,
         session_id: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
-        update_existing: bool = False
+        update_existing: bool = False,
+        identity_key: Optional[str] = None,
     ) -> MemoryItem:
         """
         Add a new memory with cognitive auto-linking and universal anchors.
@@ -437,13 +462,16 @@ class Memory:
 
         # Contradiction / Supersede detection if enabled
         if update_existing:
+            effective_keys: List[str] = list(self.config.identity_keys or [])
+            if identity_key:
+                effective_keys = [identity_key] + effective_keys
             for existing in existing_candidates:
                 if existing.id == item.id:
                     continue
                 sim = 0.0
                 if embedding is not None and existing.embedding is not None:
                     sim = self.retriever._cosine_similarity(embedding, existing.embedding)
-                if self._should_supersede(item, existing, sim):
+                if self._should_supersede(item, existing, sim, identity_keys=effective_keys or None):
                     self.storage.supersede_memory(existing.id, item.id)
                     # Create explicit SUPERSEDES relation in knowledge graph
                     self.storage.add_relation(MemoryRelation(

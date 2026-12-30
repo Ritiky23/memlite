@@ -1,3 +1,4 @@
+import json
 import numpy as np
 from datetime import datetime, timezone
 from typing import List, Dict, Tuple, Optional, Any
@@ -18,6 +19,55 @@ class MemoryRetriever:
         self.graph_engine = CognitiveGraphEngine(storage)
         # Cache for FAISS indexes: user_id -> (faiss_index, list_of_memory_items)
         self._index_cache: Dict[str, Tuple[Optional[object], List[MemoryItem]]] = {}
+        self._reranker = None
+
+    _OBSOLETE_STATUSES = frozenset(("superseded", "obsolete", "deprecated", "archived", "revoked"))
+    _UNAPPROVED_STATUSES = frozenset(("proposed", "draft", "unapproved", "pending"))
+
+    @classmethod
+    def _infer_record_status(cls, item: MemoryItem) -> str:
+        """Read explicit lifecycle status from metadata or top-level JSON content."""
+        meta_status = (item.metadata or {}).get("status")
+        if meta_status is not None and str(meta_status).strip():
+            return str(meta_status).strip().lower()
+        raw = (item.content or "").strip()
+        if raw.startswith("{") and raw.endswith("}"):
+            try:
+                parsed = json.loads(raw)
+            except (ValueError, TypeError):
+                return "active"
+            if isinstance(parsed, dict) and parsed.get("status") is not None:
+                return str(parsed["status"]).strip().lower()
+        return "active"
+
+    def _apply_optional_reranker(
+        self,
+        query: str,
+        results: List[MemorySearchResult],
+        k: int,
+    ) -> List[MemorySearchResult]:
+        """Optional two-stage local cross-encoder reranking (graceful no-op if unavailable)."""
+        pool_size = min(len(results), max(k * 3, 10))
+        if pool_size < 2:
+            return results
+        try:
+            if self._reranker is None:
+                from fastembed.rerank.cross_encoder import TextCrossEncoder
+                self._reranker = TextCrossEncoder(model_name=self.config.reranker_model)
+            head = results[:pool_size]
+            docs = [r.content for r in head]
+            ce_scores = list(self._reranker.rerank(query, docs))
+            if not ce_scores:
+                return results
+            lo, hi = min(ce_scores), max(ce_scores)
+            span = (hi - lo) or 1.0
+            for r, raw_ce in zip(head, ce_scores):
+                norm_ce = (float(raw_ce) - lo) / span
+                r.score = float(round(0.65 * r.score + 0.35 * norm_ce, 4))
+            head.sort(key=lambda x: x.score, reverse=True)
+            return head + results[pool_size:]
+        except Exception:
+            return results
 
     def invalidate_cache(self, user_id: str):
         """Invalidate the cached FAISS index for a user."""
@@ -178,6 +228,15 @@ class MemoryRetriever:
 
         # 5. Cognitive Spreading Activation (Graph Multi-Hop Reasoning)
         graph_activations: Dict[str, Tuple[float, int, str]] = {}
+        superseded_targets: set = set()
+        # Identify records explicitly targeted by a SUPERSEDES relation so obsolete
+        # records don't outrank their active replacements during active search.
+        all_rels = self.storage.get_relations(user_id=user_id)
+        for rel in all_rels:
+            rel_name = rel.relation_type.value if hasattr(rel.relation_type, "value") else str(rel.relation_type)
+            if rel_name == "SUPERSEDES":
+                superseded_targets.add(rel.target_id)
+
         if graph_hops > 0:
             # Select top seed memories based on raw hybrid score
             sorted_seeds = sorted(raw_hybrid_scores.items(), key=lambda x: x[1], reverse=True)
@@ -187,7 +246,7 @@ class MemoryRetriever:
                 graph_activations = self.graph_engine.spreading_activation(
                     user_id=user_id,
                     seed_scores=top_seeds,
-                    max_hops=graph_hops,
+                    max_hops=max(graph_hops, 2) if superseded_targets else graph_hops,
                     decay=0.75
                 )
 
@@ -221,8 +280,16 @@ class MemoryRetriever:
             base_score = raw_hybrid_scores.get(item_id, 0.0)
             act_energy, hop_dist, via_rel = graph_activations.get(item_id, (0.0, 0, None))
 
-            # Blend graph energy into final score
-            final_score = base_score + (graph_weight * act_energy if hop_dist > 0 else 0.0)
+            # Blend incoming graph activation for all nodes (including seeds) so
+            # strong seed nodes aren't leapfrogged by weaker non-seed neighbors.
+            final_score = base_score + (graph_weight * act_energy if act_energy > 0 else 0.0)
+
+            # First-class lifecycle status & SUPERSEDES edge demotion on active search
+            status = self._infer_record_status(item)
+            if item_id in superseded_targets or status in self._OBSOLETE_STATUSES:
+                final_score *= 0.55
+            elif status in self._UNAPPROVED_STATUSES:
+                final_score *= 0.80
             vec_sim = vector_sim_map.get(item_id, 0.0)
             kw_score = keyword_score_map.get(item_id, 0.0)
             importance = item.importance
@@ -249,6 +316,10 @@ class MemoryRetriever:
             ))
 
         results.sort(key=lambda x: x.score, reverse=True)
+
+        # Optional two-stage local cross-encoder reranking (opt-in via config.reranker_enabled)
+        if self.config.reranker_enabled and len(results) > 1:
+            results = self._apply_optional_reranker(query, results, k=k)
 
         # 7. Deduplication (MMR)
         if dedup:

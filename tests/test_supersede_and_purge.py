@@ -93,6 +93,35 @@ def test_explicit_preference_change_supersedes():
     assert Memory._should_supersede(new_pref, old_pref, sim=0.84) is True
 
 
+def test_caller_configurable_identity_keys():
+    old_item = MemoryItem(
+        user_id="u",
+        category="Project",
+        content=json.dumps({"ref": "adr-100", "body": "Use Redis for caching."}),
+    )
+    new_item = MemoryItem(
+        user_id="u",
+        category="Project",
+        content=json.dumps({"ref": "adr-101", "body": "Use Postgres for durable storage."}),
+    )
+    # Without configuring 'ref', distinct records fall back to similarity
+    assert Memory._should_supersede(new_item, old_item, sim=0.95) is True
+    # With caller-supplied identity_keys=['ref'], distinct refs never supersede each other
+    assert Memory._should_supersede(new_item, old_item, sim=0.95, identity_keys=["ref"]) is False
+
+
+def test_graph_supersedes_ref_classification():
+    from memlite.graph import CognitiveGraphEngine
+    from memlite.models import RelationType
+
+    approval_json = json.dumps({
+        "record_id": "appr-1",
+        "approved": [{"source_id": "org/adr/0019", "supersedes": [{"source_id": "org/adr/0007"}]}],
+    })
+    assert CognitiveGraphEngine._classify_id_reference(approval_json, "org/adr/0019") == RelationType.CAUSAL
+    assert CognitiveGraphEngine._classify_id_reference(approval_json, "org/adr/0007") == RelationType.SUPERSEDES
+
+
 def test_delete_purges_content_from_sqlite_and_wal_files():
     fd, db_path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
