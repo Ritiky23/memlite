@@ -40,34 +40,42 @@ class MemoryRetriever:
                 return str(parsed["status"]).strip().lower()
         return "active"
 
-    def _apply_optional_reranker(
+    def _rerank_base_scores(
         self,
         query: str,
-        results: List[MemorySearchResult],
+        mem_dict: Dict[str, MemoryItem],
+        raw_hybrid_scores: Dict[str, float],
         k: int,
-    ) -> List[MemorySearchResult]:
-        """Optional two-stage local cross-encoder reranking (graceful no-op if unavailable)."""
-        pool_size = min(len(results), max(k * 3, 10))
+    ) -> None:
+        """Optional two-stage local cross-encoder reranking of raw text relevance.
+
+        Runs BEFORE cognitive graph activation and lifecycle status demotion so
+        generic relevance scoring never overwrites CAUSAL / SUPERSEDES contracts.
+        Uses a smooth sigmoid instead of min-max scaling to avoid crushing terse
+        structured records to 0.0.
+        """
+        pool_size = min(len(raw_hybrid_scores), max(k * 3, 10))
         if pool_size < 2:
-            return results
+            return
         try:
             if self._reranker is None:
                 from fastembed.rerank.cross_encoder import TextCrossEncoder
                 self._reranker = TextCrossEncoder(model_name=self.config.reranker_model)
-            head = results[:pool_size]
-            docs = [r.content for r in head]
+            top_ids = [
+                m_id for m_id, _ in sorted(
+                    raw_hybrid_scores.items(), key=lambda x: x[1], reverse=True
+                )[:pool_size]
+            ]
+            docs = [mem_dict[m_id].content for m_id in top_ids]
             ce_scores = list(self._reranker.rerank(query, docs))
             if not ce_scores:
-                return results
-            lo, hi = min(ce_scores), max(ce_scores)
-            span = (hi - lo) or 1.0
-            for r, raw_ce in zip(head, ce_scores):
-                norm_ce = (float(raw_ce) - lo) / span
-                r.score = float(round(0.65 * r.score + 0.35 * norm_ce, 4))
-            head.sort(key=lambda x: x.score, reverse=True)
-            return head + results[pool_size:]
+                return
+            for m_id, raw_ce in zip(top_ids, ce_scores):
+                x = max(-20.0, min(20.0, float(raw_ce)))
+                sig_ce = 1.0 / (1.0 + float(np.exp(-x)))
+                raw_hybrid_scores[m_id] = 0.70 * raw_hybrid_scores[m_id] + 0.30 * sig_ce
         except Exception:
-            return results
+            return
 
     def invalidate_cache(self, user_id: str):
         """Invalidate the cached FAISS index for a user."""
@@ -226,6 +234,11 @@ class MemoryRetriever:
             ) / total_weight
             raw_hybrid_scores[item.id] = hybrid_score
 
+        # 4b. Optional cross-encoder reranking on raw text relevance ONLY
+        #     (runs before graph spreading activation & status/SUPERSEDES rules)
+        if self.config.reranker_enabled and len(raw_hybrid_scores) > 1:
+            self._rerank_base_scores(query, mem_dict, raw_hybrid_scores, k=k)
+
         # 5. Cognitive Spreading Activation (Graph Multi-Hop Reasoning)
         graph_activations: Dict[str, Tuple[float, int, str]] = {}
         superseded_targets: set = set()
@@ -316,10 +329,6 @@ class MemoryRetriever:
             ))
 
         results.sort(key=lambda x: x.score, reverse=True)
-
-        # Optional two-stage local cross-encoder reranking (opt-in via config.reranker_enabled)
-        if self.config.reranker_enabled and len(results) > 1:
-            results = self._apply_optional_reranker(query, results, k=k)
 
         # 7. Deduplication (MMR)
         if dedup:
