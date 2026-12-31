@@ -122,6 +122,62 @@ def test_graph_supersedes_ref_classification():
     assert CognitiveGraphEngine._classify_id_reference(approval_json, "org/adr/0007") == RelationType.SUPERSEDES
 
 
+def test_explicit_write_contracts_scope_status_supersedes():
+    fd, db_path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        mem = _make_memory(db_path)
+
+        # 1. Explicit scope prevents overwrites even under update_existing=True
+        prod = mem.add(
+            "Service uses Postgres.",
+            category="Project",
+            scope="production",
+            status="approved",
+            approved_by="platform-lead",
+            update_existing=True,
+        )
+        staging = mem.add(
+            "Service uses SQLite.",
+            category="Project",
+            scope="staging",
+            status="active",
+            update_existing=True,
+        )
+        assert prod.metadata["approved_by"] == "platform-lead"
+        assert prod.metadata["status"] == "approved"
+        assert prod.metadata["scope"] == "production"
+        active_ids = {m.id for m in mem.get_all()}
+        assert prod.id in active_ids and staging.id in active_ids
+
+        # 2. Explicit supersedes_id retires target EVEN when update_existing=False
+        replacement = mem.add(
+            "Service migrated to CockroachDB.",
+            category="Project",
+            scope="production",
+            status="approved",
+            supersedes_id=prod.id,
+            update_existing=False,
+        )
+        old_row = mem.storage.get_memory(prod.id)
+        assert old_row.is_archived is True
+        assert old_row.superseded_by == replacement.id
+
+        # 3. Proposed record keeps explicit status for retrieval demotion
+        proposal = mem.add(
+            "Maybe switch to MySQL.",
+            category="Project",
+            status="proposed",
+            update_existing=False,
+        )
+        assert proposal.metadata["status"] == "proposed"
+    finally:
+        for suffix in ("", "-wal", "-shm"):
+            p = db_path + suffix
+            if os.path.exists(p):
+                os.remove(p)
+
+
 def test_delete_purges_content_from_sqlite_and_wal_files():
     fd, db_path = tempfile.mkstemp(suffix=".db")
     os.close(fd)

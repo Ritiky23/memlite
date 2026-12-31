@@ -354,6 +354,12 @@ class Memory:
         if (new_item.metadata or {}).get("supersedes_id") == existing.id:
             return True
 
+        # 1b. Explicit scope contract comparison (before any heuristic fallback)
+        new_scope = str((new_item.metadata or {}).get("scope") or "").strip().lower()
+        old_scope = str((existing.metadata or {}).get("scope") or "").strip().lower()
+        if new_scope and old_scope and new_scope != old_scope:
+            return False
+
         # 2. Structured record identity comparison
         new_id = cls._extract_record_identity(new_item, identity_keys=identity_keys)
         old_id = cls._extract_record_identity(existing, identity_keys=identity_keys)
@@ -405,6 +411,10 @@ class Memory:
         metadata: Optional[Dict[str, Any]] = None,
         update_existing: bool = False,
         identity_key: Optional[str] = None,
+        status: Optional[str] = None,
+        scope: Optional[str] = None,
+        supersedes_id: Optional[str] = None,
+        approved_by: Optional[str] = None,
     ) -> MemoryItem:
         """
         Add a new memory with cognitive auto-linking and universal anchors.
@@ -419,6 +429,11 @@ class Memory:
             session_id: Optional session identifier for chronological threading.
             metadata: Optional additional metadata dictionary.
             update_existing: If True, checks for conflicting/duplicate memories and supersedes them.
+            identity_key: Optional caller-supplied identity key name (e.g. 'ref', 'ticket_id').
+            status: Optional lifecycle status contract (e.g. 'active', 'approved', 'proposed', 'superseded').
+            scope: Optional explicit scope contract (e.g. 'production', 'staging', 'global').
+            supersedes_id: Optional ID of the specific memory this record explicitly replaces.
+            approved_by: Optional approver/verifier label (e.g. 'data-steward', 'release-manager').
         """
         resolved_user_id = self._get_user_id(user_id)
         
@@ -445,6 +460,17 @@ class Memory:
         else:
             resolved_anchors = anchors
                 
+        # Merge explicit write-contract fields into metadata
+        resolved_metadata: Dict[str, Any] = dict(metadata or {})
+        if status is not None and str(status).strip():
+            resolved_metadata["status"] = str(status).strip().lower()
+        if scope is not None and str(scope).strip():
+            resolved_metadata["scope"] = str(scope).strip()
+        if supersedes_id is not None and str(supersedes_id).strip():
+            resolved_metadata["supersedes_id"] = str(supersedes_id).strip()
+        if approved_by is not None and str(approved_by).strip():
+            resolved_metadata["approved_by"] = str(approved_by).strip()
+
         # Create new memory item
         item = MemoryItem(
             user_id=resolved_user_id,
@@ -455,10 +481,27 @@ class Memory:
             tags=tags or [],
             anchors=resolved_anchors,
             session_id=session_id,
-            metadata=metadata or {}
+            metadata=resolved_metadata
         )
 
         existing_candidates = self.storage.get_all_memories(user_id=resolved_user_id, include_archived=False)
+
+        # Explicit supersedes_id contract is always honored, even when update_existing=False.
+        explicit_supersedes = resolved_metadata.get("supersedes_id")
+        if explicit_supersedes:
+            for existing in existing_candidates:
+                if existing.id == explicit_supersedes and existing.id != item.id:
+                    self.storage.supersede_memory(existing.id, item.id)
+                    self.storage.add_relation(MemoryRelation(
+                        user_id=resolved_user_id,
+                        source_id=item.id,
+                        target_id=existing.id,
+                        relation_type=RelationType.SUPERSEDES,
+                        weight=1.0,
+                        confidence=1.0,
+                        metadata={"explicit_contract": True}
+                    ))
+                    logger.info(f"Explicitly superseded memory '{existing.id}' with '{item.id}'")
 
         # Contradiction / Supersede detection if enabled
         if update_existing:
@@ -466,7 +509,7 @@ class Memory:
             if identity_key:
                 effective_keys = [identity_key] + effective_keys
             for existing in existing_candidates:
-                if existing.id == item.id:
+                if existing.id == item.id or existing.id == explicit_supersedes:
                     continue
                 sim = 0.0
                 if embedding is not None and existing.embedding is not None:

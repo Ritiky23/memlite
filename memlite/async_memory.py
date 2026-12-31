@@ -36,7 +36,12 @@ class AsyncMemory:
         anchors: Optional[Union[UniversalAnchors, Dict[str, Any]]] = None,
         session_id: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
-        update_existing: bool = False
+        update_existing: bool = False,
+        identity_key: Optional[str] = None,
+        status: Optional[str] = None,
+        scope: Optional[str] = None,
+        supersedes_id: Optional[str] = None,
+        approved_by: Optional[str] = None,
     ) -> MemoryItem:
         """Asynchronously add a new memory item with cognitive auto-linking."""
         return await asyncio.to_thread(
@@ -49,7 +54,12 @@ class AsyncMemory:
             anchors=anchors,
             session_id=session_id,
             metadata=metadata,
-            update_existing=update_existing
+            update_existing=update_existing,
+            identity_key=identity_key,
+            status=status,
+            scope=scope,
+            supersedes_id=supersedes_id,
+            approved_by=approved_by,
         )
 
     async def aadd_batch(

@@ -188,6 +188,26 @@ class MemLiteMCPServer:
                         "update_existing": {
                             "type": "boolean",
                             "description": "If True, supersedes conflicting or older memories and creates a SUPERSEDES edge."
+                        },
+                        "identity_key": {
+                            "type": "string",
+                            "description": "Optional identity key name inside JSON/metadata (e.g. 'ref', 'ticket_id') so distinct records never overwrite each other."
+                        },
+                        "status": {
+                            "type": "string",
+                            "description": "Optional explicit lifecycle status (e.g. 'active', 'approved', 'proposed', 'draft', 'superseded', 'deprecated')."
+                        },
+                        "scope": {
+                            "type": "string",
+                            "description": "Optional explicit scope (e.g. 'production', 'staging', 'analytics', 'global'). Memories with different explicit scopes never overwrite each other."
+                        },
+                        "supersedes_id": {
+                            "type": "string",
+                            "description": "Optional memory ID that this record explicitly replaces (creates a SUPERSEDES edge even when update_existing=False)."
+                        },
+                        "approved_by": {
+                            "type": "string",
+                            "description": "Optional approver/verifier label (e.g. 'data-steward', 'release-manager')."
                         }
                     },
                     "required": ["content"]
@@ -488,7 +508,12 @@ class MemLiteMCPServer:
                 importance=arguments.get("importance"),
                 tags=arguments.get("tags"),
                 session_id=arguments.get("session_id"),
-                update_existing=arguments.get("update_existing", False)
+                update_existing=arguments.get("update_existing", False),
+                identity_key=arguments.get("identity_key"),
+                status=arguments.get("status"),
+                scope=arguments.get("scope"),
+                supersedes_id=arguments.get("supersedes_id"),
+                approved_by=arguments.get("approved_by"),
             )
             return {
                 "content": [
