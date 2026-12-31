@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 from typing import List, Dict, Tuple, Optional, Any, Set
 from datetime import datetime
@@ -27,12 +28,25 @@ class CognitiveGraphEngine:
 
     _REF_IDENTITY_KEYS = ("source_id", "record_id", "decision_id", "doc_id", "adr_id", "id", "slug")
     _SUPERSEDES_REF_KEYS = frozenset(("supersedes", "replaces", "replaced", "deprecated", "obsoletes", "retires", "superseded"))
+    # Match structured identifiers in Markdown/plain text:
+    # - Bracketed tags like [REC:DB-COMPAT-GATE] or [ADR-208]
+    # - Standard ticket/doc codes like ADR-208, SEC-441, RP-208, RFC-042
+    _BRACKET_TAG_RE = re.compile(r"\[([A-Za-z][A-Za-z0-9_]*:[A-Za-z0-9_\-\/]{3,}|[A-Z]{2,}-\d{2,})\]")
+    _DOC_CODE_RE = re.compile(r"\b([A-Z]{2,8}-\d{2,6})\b")
+
+    @staticmethod
+    def _contains_ref_token(text: str, ref: str) -> bool:
+        """Exact token-boundary match so 'adr-1' never falsely matches 'adr-10'."""
+        if not text or not ref:
+            return False
+        pattern = rf"(?<![A-Za-z0-9_/\-]){re.escape(ref)}(?![A-Za-z0-9_/\-])"
+        return re.search(pattern, text) is not None
 
     @classmethod
     def _ref_appears_under_supersedes(cls, node: Any, ref: str, in_supersedes: bool = False) -> bool:
         """Return True if ref appears anywhere inside a supersedes/replaces JSON branch."""
         if isinstance(node, str):
-            return in_supersedes and ref in node
+            return in_supersedes and cls._contains_ref_token(node, ref)
         if isinstance(node, list):
             return any(cls._ref_appears_under_supersedes(el, ref, in_supersedes) for el in node)
         if isinstance(node, dict):
@@ -84,6 +98,13 @@ class CognitiveGraphEngine:
             if isinstance(parsed, dict):
                 for k in cls._REF_IDENTITY_KEYS:
                     _maybe_add(parsed.get(k))
+        else:
+            # Extract structural IDs from Markdown/plain-text headers and doc codes
+            first_line = text.splitlines()[0] if text else ""
+            for m in cls._BRACKET_TAG_RE.finditer(first_line):
+                _maybe_add(m.group(1))
+            for m in cls._DOC_CODE_RE.finditer(first_line):
+                _maybe_add(m.group(1))
 
         return list(dict.fromkeys(values))
 
@@ -215,14 +236,14 @@ class CognitiveGraphEngine:
             rel_type = RelationType.CAUSAL
             edge_src, edge_dst = new_item.id, target.id
             for ref in self._extract_identifier_values(target):
-                if ref in new_text:
+                if self._contains_ref_token(new_text, ref):
                     matched_ref = ref
                     rel_type = self._classify_id_reference(new_text, ref)
                     edge_src, edge_dst = new_item.id, target.id
                     break
             if not matched_ref:
                 for ref in new_ids:
-                    if ref in target_text:
+                    if self._contains_ref_token(target_text, ref):
                         matched_ref = ref
                         rel_type = self._classify_id_reference(target_text, ref)
                         edge_src, edge_dst = target.id, new_item.id

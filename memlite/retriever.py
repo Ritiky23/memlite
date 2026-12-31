@@ -22,11 +22,11 @@ class MemoryRetriever:
         self._reranker = None
 
     _OBSOLETE_STATUSES = frozenset(("superseded", "obsolete", "deprecated", "archived", "revoked"))
-    _UNAPPROVED_STATUSES = frozenset(("proposed", "draft", "unapproved", "pending"))
+    _UNAPPROVED_STATUSES = frozenset(("proposed", "proposal", "draft", "unapproved", "pending"))
 
     @classmethod
     def _infer_record_status(cls, item: MemoryItem) -> str:
-        """Read explicit lifecycle status from metadata or top-level JSON content."""
+        """Read explicit lifecycle status from metadata or top-level JSON contract fields."""
         meta_status = (item.metadata or {}).get("status")
         if meta_status is not None and str(meta_status).strip():
             return str(meta_status).strip().lower()
@@ -36,8 +36,15 @@ class MemoryRetriever:
                 parsed = json.loads(raw)
             except (ValueError, TypeError):
                 return "active"
-            if isinstance(parsed, dict) and parsed.get("status") is not None:
-                return str(parsed["status"]).strip().lower()
+            if isinstance(parsed, dict):
+                for key in ("status", "state", "lifecycle_status", "approval_status"):
+                    val = parsed.get(key)
+                    if val is not None and str(val).strip():
+                        return str(val).strip().lower()
+                # Also honor non-standard lifecycle marker values (e.g. "action": "proposal")
+                action_val = str(parsed.get("action") or "").strip().lower()
+                if action_val in cls._OBSOLETE_STATUSES or action_val in cls._UNAPPROVED_STATUSES:
+                    return action_val
         return "active"
 
     def _rerank_base_scores(
@@ -215,6 +222,14 @@ class MemoryRetriever:
         w_rec = self.config.recency_weight
         total_weight = w_sim + w_kw + w_imp + w_rec or 1.0
 
+        # Pool-relative vector normalization prevents bge-small's narrow
+        # cosine band (e.g. 0.60-0.90) from being compressed into 0.80-0.95
+        # while BM25 spans 0.0-1.0.
+        vec_values = [vector_sim_map.get(m.id, 0.0) for m in candidate_memories]
+        vec_min = min(vec_values) if vec_values else 0.0
+        vec_max = max(vec_values) if vec_values else 0.0
+        vec_span = vec_max - vec_min
+
         raw_hybrid_scores: Dict[str, float] = {}
         for item in candidate_memories:
             vec_sim = vector_sim_map.get(item.id, 0.0)
@@ -224,7 +239,10 @@ class MemoryRetriever:
             time_diff = (now - item.last_accessed).total_seconds() / 86400.0
             recency = float(np.exp(-decay_rate * max(0.0, time_diff)))
             importance = item.importance
-            norm_vec_sim = float(np.clip((vec_sim + 1.0) / 2.0, 0.0, 1.0))
+            if vec_span > 1e-6:
+                norm_vec_sim = float(np.clip((vec_sim - vec_min) / vec_span, 0.0, 1.0))
+            else:
+                norm_vec_sim = float(np.clip((vec_sim + 1.0) / 2.0, 0.0, 1.0))
 
             hybrid_score = (
                 w_sim * norm_vec_sim
@@ -251,9 +269,15 @@ class MemoryRetriever:
                 superseded_targets.add(rel.target_id)
 
         if graph_hops > 0:
-            # Select top seed memories based on raw hybrid score
+            # Rank-weighted seeding focuses diffusion on the top 3 confident hits
+            # so weak #4-#5 look-alikes don't amplify their own distractors.
+            rank_multipliers = (1.0, 0.55, 0.30)
             sorted_seeds = sorted(raw_hybrid_scores.items(), key=lambda x: x[1], reverse=True)
-            top_seeds = {m_id: score for m_id, score in sorted_seeds[:5] if score > 0.15}
+            top_seeds = {
+                m_id: score * rank_multipliers[idx]
+                for idx, (m_id, score) in enumerate(sorted_seeds[:3])
+                if score > 0.15
+            }
             
             if top_seeds:
                 graph_activations = self.graph_engine.spreading_activation(
@@ -329,6 +353,33 @@ class MemoryRetriever:
             ))
 
         results.sort(key=lambda x: x.score, reverse=True)
+
+        # Explicit-citation companion retrieval:
+        # When #1 is directly connected via a CAUSAL edge carrying an explicit_ref
+        # (e.g. ADR <-> approval record, bug <-> fix PR, contract <-> auth rule),
+        # promote its best non-superseded companion right behind #1 so paired
+        # evidence travels together instead of being split by unlinked look-alikes.
+        if graph_hops > 0 and len(results) >= 2 and results[0].id:
+            top1_id = results[0].id
+            companion_ids: set = set()
+            for rel in all_rels:
+                rel_name = rel.relation_type.value if hasattr(rel.relation_type, "value") else str(rel.relation_type)
+                if rel_name != "CAUSAL":
+                    continue
+                if not (rel.metadata or {}).get("explicit_ref"):
+                    continue
+                if rel.source_id == top1_id and rel.target_id not in superseded_targets:
+                    companion_ids.add(rel.target_id)
+                elif rel.target_id == top1_id and rel.source_id not in superseded_targets:
+                    companion_ids.add(rel.source_id)
+            if companion_ids:
+                best_idx = next(
+                    (i for i in range(1, len(results)) if results[i].id in companion_ids),
+                    None,
+                )
+                if best_idx is not None and best_idx > 1:
+                    companion_item = results.pop(best_idx)
+                    results.insert(1, companion_item)
 
         # 7. Deduplication (MMR)
         if dedup:
