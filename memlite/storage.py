@@ -659,6 +659,23 @@ class SQLiteStorage:
                 (dt.isoformat(), item_id)
             )
 
+    def update_last_accessed_batch(self, item_ids: List[str], timestamp: Optional[datetime] = None):
+        """Batch-update last_accessed timestamps in a single SQLite transaction."""
+        if not item_ids:
+            return
+        dt_iso = (timestamp or utc_now()).isoformat()
+        unique_ids = list(dict.fromkeys(i for i in item_ids if i))
+        if not unique_ids:
+            return
+        with self._conn() as conn:
+            for start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                conn.execute(
+                    f"UPDATE memories SET last_accessed = ? WHERE id IN ({placeholders})",
+                    [dt_iso, *chunk],
+                )
+
     def update_memory_access(self, item_id: str, timestamp: Optional[datetime] = None):
         """Alias for update_last_accessed for backwards compatibility."""
         self.update_last_accessed(item_id, timestamp)

@@ -402,11 +402,12 @@ class MemoryRetriever:
 
         top_results = results[:k]
 
-        # 8. Update access timestamps
-        for res in top_results:
-            if res.id:
-                self.storage.update_last_accessed(res.id)
-                orig_item = mem_dict.get(res.id)
+        # 8. Update access timestamps in a single batched transaction
+        accessed_ids = [res.id for res in top_results if res.id]
+        if accessed_ids:
+            self.storage.update_last_accessed_batch(accessed_ids, timestamp=now)
+            for aid in accessed_ids:
+                orig_item = mem_dict.get(aid)
                 if orig_item:
                     orig_item.last_accessed = now
 
