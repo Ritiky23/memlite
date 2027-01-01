@@ -120,6 +120,48 @@ class SQLiteStorage:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_rel_user ON memory_relations(user_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_rel_type ON memory_relations(relation_type)")
 
+            # 2b. Cross-process cache invalidation counter (bumped by SQLite triggers
+            #     on structural writes, NOT on last_accessed touches).
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS db_state (
+                    key TEXT PRIMARY KEY,
+                    value INTEGER NOT NULL DEFAULT 0
+                )
+            """)
+            conn.execute("INSERT OR IGNORE INTO db_state (key, value) VALUES ('data_version', 0)")
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS tr_mem_ver_ins AFTER INSERT ON memories BEGIN
+                    UPDATE db_state SET value = value + 1 WHERE key = 'data_version';
+                END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS tr_mem_ver_del AFTER DELETE ON memories BEGIN
+                    UPDATE db_state SET value = value + 1 WHERE key = 'data_version';
+                END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS tr_mem_ver_upd
+                AFTER UPDATE OF content, importance, category, tags, is_archived, superseded_by, metadata ON memories BEGIN
+                    UPDATE db_state SET value = value + 1 WHERE key = 'data_version';
+                END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS tr_rel_ver_ins AFTER INSERT ON memory_relations BEGIN
+                    UPDATE db_state SET value = value + 1 WHERE key = 'data_version';
+                END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS tr_rel_ver_del AFTER DELETE ON memory_relations BEGIN
+                    UPDATE db_state SET value = value + 1 WHERE key = 'data_version';
+                END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS tr_rel_ver_upd
+                AFTER UPDATE OF relation_type, weight, confidence, metadata ON memory_relations BEGIN
+                    UPDATE db_state SET value = value + 1 WHERE key = 'data_version';
+                END
+            """)
+
             # 3. SQLite FTS5 Virtual Table for full-text / BM25 search
             try:
                 conn.execute("""
@@ -555,6 +597,44 @@ class SQLiteStorage:
                 (user_id, source_id, target_id, target_id, source_id)
             )
             return cursor.rowcount > 0
+
+    def get_data_version(self) -> int:
+        """Return cross-process DB mutation counter (bumped by SQLite triggers)."""
+        with self._conn() as conn:
+            row = conn.execute("SELECT value FROM db_state WHERE key = 'data_version'").fetchone()
+            return int(row[0]) if row else 0
+
+    def update_memory_metadata(
+        self,
+        item_id: str,
+        metadata_updates: Dict[str, Any],
+        is_archived: Optional[bool] = None,
+    ) -> Optional[MemoryItem]:
+        """Atomically merge metadata updates (and optional archive state) for one memory."""
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (item_id,)).fetchone()
+            if not row:
+                return None
+            existing_meta: Dict[str, Any] = {}
+            if "metadata" in row.keys() and row["metadata"]:
+                try:
+                    existing_meta = json.loads(row["metadata"])
+                except Exception:
+                    existing_meta = {}
+            existing_meta.update(metadata_updates)
+            meta_json = json.dumps(existing_meta)
+            if is_archived is not None:
+                conn.execute(
+                    "UPDATE memories SET metadata = ?, is_archived = ? WHERE id = ?",
+                    (meta_json, 1 if is_archived else 0, item_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE memories SET metadata = ? WHERE id = ?",
+                    (meta_json, item_id),
+                )
+            updated = conn.execute("SELECT * FROM memories WHERE id = ?", (item_id,)).fetchone()
+            return self._row_to_item(updated) if updated else None
 
     def reinforce_co_recall(self, user_id: str, memory_ids: List[str]) -> int:
         """

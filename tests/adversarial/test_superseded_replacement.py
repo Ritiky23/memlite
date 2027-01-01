@@ -155,3 +155,47 @@ def test_category_filter_respects_boundary_no_cross_category_injection(make_mem)
     res = mem.search("caching Redis TTL 60s", category="Architecture", k=3, reinforce_hebbian=False)
     cats = [x["category"] for x in res["details"]]
     assert all(c == "Architecture" for c in cats), f"Category filter leaked: {cats}"
+
+
+def test_metadata_filter_still_follows_hidden_superseded_replacement_link(make_mem):
+    """Jonah's scenario: filtering status='approved' hides old superseded record,
+    but BFS must still follow old -> bridge/approval -> new and return ONLY approved items."""
+    mem = make_mem(identity_keys=["source_id"])
+    old = mem.add(json.dumps({
+        "source_id": "ops/pol/01",
+        "body": "Legacy nightly job writes directly to ledger rows without rehearsal.",
+    }))
+    new = mem.add(
+        json.dumps({
+            "source_id": "ops/pol/02",
+            "status": "approved",
+            "body": "Run dry-run verification before any ledger update.",
+        }),
+        status="approved",
+    )
+    # Distractor marked approved with words matching the old policy
+    mem.add(
+        json.dumps({
+            "source_id": "ops/pol/99",
+            "status": "approved",
+            "body": "Legacy nightly job notes about writing directly to ledger rows.",
+        }),
+        status="approved",
+    )
+    # Bridge approval record WITHOUT metadata status='approved'
+    mem.add(json.dumps({
+        "source_id": "ops/appr/02",
+        "approved": [{"source_id": "ops/pol/02", "supersedes": [{"source_id": "ops/pol/01"}]}],
+        "body": "Lead approved ops/pol/02 replacing ops/pol/01.",
+    }))
+
+    res = mem.search(
+        "Legacy nightly job writes directly to ledger rows without rehearsal",
+        metadata_filters={"status": "approved"},
+        k=3,
+        reinforce_hebbian=False,
+    )
+    ids = [d["id"] for d in res["details"]]
+    assert old.id not in ids, "Filtered-out superseded record must NOT be returned"
+    assert all(d["status"] == "approved" for d in res["details"])
+    assert ids[0] == new.id, f"Expected approved successor {new.id} at #1, got {ids}"

@@ -75,8 +75,16 @@ class MemorySearchResult(BaseModel):
     tags: List[str] = Field(default_factory=list)
     anchors: Optional[UniversalAnchors] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    # Typed provenance / governance contract fields
+    status: str = "active"
+    approved_by: Optional[str] = None
+    revision: Optional[str] = None
+    scope: Optional[str] = None
+    superseded_by: Optional[str] = None
+    content_sha256: Optional[str] = None
 
 class SearchResponse(BaseModel):
+    schema_version: str = "1.0"
     memories: List[str]
     confidence: float
     details: List[MemorySearchResult] = Field(default_factory=list)

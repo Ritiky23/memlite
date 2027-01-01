@@ -883,6 +883,74 @@ class Memory:
                 
         return archived_count
 
+    def approve(
+        self,
+        memory_id: str,
+        approved_by: Optional[str] = None,
+        revision: Optional[str] = None,
+        content_sha256: Optional[str] = None,
+    ) -> Optional[MemoryItem]:
+        """Explicitly mark a stored memory as approved with optional provenance."""
+        updates: Dict[str, Any] = {
+            "status": "approved",
+            "approved_at": utc_now().isoformat(),
+        }
+        if approved_by is not None and str(approved_by).strip():
+            updates["approved_by"] = str(approved_by).strip()
+        if revision is not None and str(revision).strip():
+            updates["revision"] = str(revision).strip()
+        if content_sha256 is not None and str(content_sha256).strip():
+            updates["content_sha256"] = str(content_sha256).strip().lower()
+        updated = self.storage.update_memory_metadata(memory_id, updates, is_archived=False)
+        if updated:
+            self.retriever.invalidate_cache(updated.user_id)
+        return updated
+
+    def revoke(
+        self,
+        memory_id: str,
+        reason: Optional[str] = None,
+        archive: bool = True,
+    ) -> Optional[MemoryItem]:
+        """Explicitly revoke a memory (marks status='revoked' and archives by default)."""
+        updates: Dict[str, Any] = {
+            "status": "revoked",
+            "revoked_at": utc_now().isoformat(),
+        }
+        if reason is not None and str(reason).strip():
+            updates["revoked_reason"] = str(reason).strip()
+        updated = self.storage.update_memory_metadata(
+            memory_id, updates, is_archived=True if archive else None
+        )
+        if updated:
+            self.retriever.invalidate_cache(updated.user_id)
+        return updated
+
+    def supersede(
+        self,
+        old_id: str,
+        new_content: str,
+        user_id: Optional[str] = None,
+        approved_by: Optional[str] = None,
+        status: Optional[str] = "approved",
+        scope: Optional[str] = None,
+        **kwargs,
+    ) -> MemoryItem:
+        """Create a replacement memory linked explicitly to `old_id`.
+
+        Enforces MemLite's safe-by-default allowlist: if `old_id` is marked
+        'approved', only an explicitly 'approved' replacement will archive it.
+        """
+        return self.add(
+            content=new_content,
+            user_id=user_id,
+            supersedes_id=old_id,
+            approved_by=approved_by,
+            status=status,
+            scope=scope,
+            **kwargs,
+        )
+
     def consolidate(self, user_id: Optional[str] = None) -> List[str]:
         """
         Consolidate and summarize active micro-memories into coherent profile summaries.

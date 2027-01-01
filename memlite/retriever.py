@@ -19,7 +19,21 @@ class MemoryRetriever:
         self.graph_engine = CognitiveGraphEngine(storage)
         # Cache for FAISS indexes: user_id -> (faiss_index, list_of_memory_items)
         self._index_cache: Dict[str, Tuple[Optional[object], List[MemoryItem]]] = {}
+        self._last_data_version: Optional[int] = None
         self._reranker = None
+
+    def _sync_cross_process_cache(self) -> None:
+        """Invalidate in-memory caches if another process committed to the SQLite file."""
+        if not hasattr(self.storage, "get_data_version"):
+            return
+        try:
+            ver = self.storage.get_data_version()
+        except Exception:
+            return
+        if self._last_data_version is not None and ver != self._last_data_version:
+            self._index_cache.clear()
+            self.graph_engine.invalidate_cache(None)
+        self._last_data_version = ver
 
     _OBSOLETE_STATUSES = frozenset(("superseded", "obsolete", "deprecated", "archived", "revoked"))
     _UNAPPROVED_STATUSES = frozenset(("proposed", "proposal", "draft", "unapproved", "pending"))
@@ -146,6 +160,9 @@ class MemoryRetriever:
         Retrieve memories for a user matching a query, ranked by hybrid score
         plus spreading activation across the cognitive knowledge graph.
         """
+        # 0. Multi-process safety: detect external writes via SQLite PRAGMA data_version
+        self._sync_cross_process_cache()
+
         # 1. Fetch memories from vector index and DB
         index, all_memories = self._get_or_create_index(user_id)
         
@@ -334,6 +351,7 @@ class MemoryRetriever:
             time_diff = (now - item.last_accessed).total_seconds() / 86400.0
             recency = float(np.exp(-decay_rate * max(0.0, time_diff)))
 
+            item_meta = item.metadata or {}
             results.append(MemorySearchResult(
                 id=item.id,
                 content=item.content,
@@ -348,19 +366,51 @@ class MemoryRetriever:
                 category=item.category,
                 tags=item.tags,
                 anchors=item.anchors,
-                metadata=item.metadata
+                metadata=item_meta,
+                status=status,
+                approved_by=(str(item_meta["approved_by"]) if item_meta.get("approved_by") else None),
+                revision=self.graph_engine._extract_record_revision(item),
+                scope=(str(item_meta["scope"]) if item_meta.get("scope") else None),
+                superseded_by=item.superseded_by,
+                content_sha256=self.graph_engine._extract_explicit_content_hash(item),
             ))
 
         results.sort(key=lambda x: x.score, reverse=True)
 
         # Superseded-replacement resolution:
-        # When the query's strongest raw match is itself a SUPERSEDED record,
-        # follow outgoing/incoming explicit replacement links (transitively across
-        # chains like A <- B <- C <- D, with cycle protection) to surface its
-        # active successor at #1 instead of letting unlinked look-alikes take
-        # over after demotion.
+        # When the query's strongest raw match is itself a SUPERSEDED record
+        # (including when metadata_filters/tags hid that superseded record from
+        # candidate_memories), follow outgoing/incoming explicit replacement links
+        # transitively across chains (A <- B <- C <- D, cycle-safe) to promote its
+        # active successor to #1 within `results` — never returning filtered-out items.
         if graph_hops > 0 and raw_hybrid_scores and superseded_targets:
+            all_mem_dict = {m.id: m for m in all_memories}
+            all_mem_dict.update(mem_dict)
             best_raw_id = max(raw_hybrid_scores, key=raw_hybrid_scores.get)
+            best_raw_score = raw_hybrid_scores[best_raw_id]
+
+            # If filters hid any superseded record, check whether a hidden
+            # superseded record actually had a stronger raw match than best_raw_id.
+            if metadata_filters or tags:
+                q_emb_local = locals().get("query_emb")
+                for sup_id in superseded_targets:
+                    if sup_id in raw_hybrid_scores:
+                        continue
+                    sup_item = all_mem_dict.get(sup_id)
+                    if not sup_item or sup_item.embedding is None or q_emb_local is None:
+                        continue
+                    if category is not None:
+                        cat_list = [category] if isinstance(category, str) else category
+                        if sup_item.category not in cat_list:
+                            continue
+                    sup_vec = self._cosine_similarity(sup_item.embedding, q_emb_local)
+                    sup_norm = float(np.clip((sup_vec + 1.0) / 2.0, 0.0, 1.0))
+                    sup_kw = keyword_score_map.get(sup_id, 0.0)
+                    sup_score = (w_sim * sup_norm + w_kw * sup_kw + w_imp * sup_item.importance + w_rec) / total_weight
+                    if sup_score > best_raw_score:
+                        best_raw_score = sup_score
+                        best_raw_id = sup_id
+
             if best_raw_id in superseded_targets:
                 active_successors: set = set()
                 visited: set = {best_raw_id}
@@ -375,8 +425,8 @@ class MemoryRetriever:
                             if rel_name != "SUPERSEDES" or rel.target_id != cur_id:
                                 continue
                             src_id = rel.source_id
-                            src_item = mem_dict.get(src_id)
-                            cur_item = mem_dict.get(cur_id)
+                            src_item = all_mem_dict.get(src_id)
+                            cur_item = all_mem_dict.get(cur_id)
                             if not src_item or (cur_item and not self.graph_engine.can_supersede(src_item, cur_item)):
                                 continue
                             if not cur_item and self.graph_engine.is_unapproved(src_item):
@@ -394,10 +444,12 @@ class MemoryRetriever:
                                 b_name = b_rel.relation_type.value if hasattr(b_rel.relation_type, "value") else str(b_rel.relation_type)
                                 if b_name != "CAUSAL" or not (b_rel.metadata or {}).get("explicit_ref"):
                                     continue
+                                if (b_rel.metadata or {}).get("ref_kind") == "proposed_supersedes":
+                                    continue
                                 other_id = b_rel.target_id if b_rel.source_id == src_id else b_rel.source_id if b_rel.target_id == src_id else None
                                 if not other_id or other_id == cur_id or other_id in visited:
                                     continue
-                                other_item = mem_dict.get(other_id)
+                                other_item = all_mem_dict.get(other_id)
                                 if not other_item:
                                     continue
                                 other_status = self._infer_record_status(other_item)
@@ -411,7 +463,7 @@ class MemoryRetriever:
                     frontier = next_frontier
 
                 if active_successors:
-                    # Prefer the highest-scoring active successor (ties broken by order in results)
+                    # Prefer the highest-scoring active successor already inside `results`
                     succ_idx = next((i for i, r in enumerate(results) if r.id in active_successors), None)
                     if succ_idx is not None and succ_idx > 0:
                         succ_item = results.pop(succ_idx)
