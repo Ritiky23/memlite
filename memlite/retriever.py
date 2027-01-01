@@ -85,9 +85,10 @@ class MemoryRetriever:
             return
 
     def invalidate_cache(self, user_id: str):
-        """Invalidate the cached FAISS index for a user."""
+        """Invalidate the cached FAISS index and cognitive graph for a user."""
         if user_id in self._index_cache:
             del self._index_cache[user_id]
+        self.graph_engine.invalidate_cache(user_id)
 
     def _get_or_create_index(self, user_id: str) -> Tuple[Optional[object], List[MemoryItem]]:
         """Retrieve the index for a user, or build one from scratch if not cached."""
@@ -254,7 +255,7 @@ class MemoryRetriever:
         superseded_targets: set = set()
         # Identify records explicitly targeted by a SUPERSEDES relation so obsolete
         # records don't outrank their active replacements during active search.
-        all_rels = self.storage.get_relations(user_id=user_id)
+        all_rels = self.graph_engine.get_relations_cached(user_id)
         for rel in all_rels:
             rel_name = rel.relation_type.value if hasattr(rel.relation_type, "value") else str(rel.relation_type)
             if rel_name == "SUPERSEDES":
@@ -482,5 +483,6 @@ class MemoryRetriever:
         if reinforce_hebbian and len(top_results) >= 2:
             recalled_ids = [r.id for r in top_results if r.id is not None]
             self.storage.reinforce_co_recall(user_id=user_id, memory_ids=recalled_ids)
+            self.graph_engine.invalidate_cache(user_id)
 
         return top_results

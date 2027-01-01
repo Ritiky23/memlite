@@ -25,6 +25,40 @@ class CognitiveGraphEngine:
 
     def __init__(self, storage):
         self.storage = storage
+        self._relations_cache: Dict[str, List[MemoryRelation]] = {}
+        self._adj_cache: Dict[str, Dict[str, List[Tuple[str, float, float, str, bool]]]] = {}
+        self._graph_cache: Dict[str, Any] = {}
+
+    def invalidate_cache(self, user_id: Optional[str] = None) -> None:
+        """Invalidate cached relations, adjacency lists, and NetworkX graph."""
+        if user_id is None:
+            self._relations_cache.clear()
+            self._adj_cache.clear()
+            self._graph_cache.clear()
+        else:
+            self._relations_cache.pop(user_id, None)
+            self._adj_cache.pop(user_id, None)
+            self._graph_cache.pop(user_id, None)
+
+    def get_relations_cached(self, user_id: str) -> List[MemoryRelation]:
+        """Return cached relations for a user (invalidated on writes)."""
+        cached = self._relations_cache.get(user_id)
+        if cached is None:
+            cached = self.storage.get_relations(user_id=user_id)
+            self._relations_cache[user_id] = cached
+        return cached
+
+    def _get_adj_cached(self, user_id: str) -> Dict[str, List[Tuple[str, float, float, str, bool]]]:
+        """Return cached directed+reverse adjacency list for spreading activation."""
+        adj = self._adj_cache.get(user_id)
+        if adj is None:
+            adj = {}
+            for r in self.get_relations_cached(user_id):
+                rel_str = r.relation_type.value if hasattr(r.relation_type, "value") else str(r.relation_type)
+                adj.setdefault(r.source_id, []).append((r.target_id, r.weight, r.confidence, rel_str, False))
+                adj.setdefault(r.target_id, []).append((r.source_id, r.weight * 0.9, r.confidence, rel_str, True))
+            self._adj_cache[user_id] = adj
+        return adj
 
     _REF_IDENTITY_KEYS = ("source_id", "record_id", "decision_id", "doc_id", "adr_id", "id", "slug")
     _SUPERSEDES_REF_KEYS = frozenset(("supersedes", "replaces", "replaced", "deprecated", "obsoletes", "retires", "superseded"))
@@ -486,16 +520,21 @@ class CognitiveGraphEngine:
         # Batch persist the newly created relations
         if new_relations:
             self.storage.add_relations(new_relations)
+            self.invalidate_cache(new_item.user_id)
 
         return new_relations
 
     def build_networkx_graph(self, user_id: str):
-        """Construct an in-memory NetworkX graph from SQLite storage."""
+        """Construct (or return cached) in-memory NetworkX graph from SQLite storage."""
         if nx is None:
             return None
 
+        cached = self._graph_cache.get(user_id)
+        if cached is not None:
+            return cached
+
         G = nx.DiGraph()
-        relations = self.storage.get_relations(user_id=user_id)
+        relations = self.get_relations_cached(user_id)
         for r in relations:
             rel_type_str = r.relation_type.value if hasattr(r.relation_type, "value") else str(r.relation_type)
             G.add_edge(
@@ -517,6 +556,7 @@ class CognitiveGraphEngine:
                 confidence=r.confidence,
                 activation_count=r.activation_count
             )
+        self._graph_cache[user_id] = G
         return G
 
     def spreading_activation(
@@ -543,8 +583,6 @@ class CognitiveGraphEngine:
         incoming_energy: Dict[str, float] = {}
         hop_map: Dict[str, int] = {k: 0 for k in seed_scores}
         via_map: Dict[str, str] = {k: "seed" for k in seed_scores}
-
-        G = self.build_networkx_graph(user_id)
 
         # Track directed edge polarity identically for both NetworkX and pure-Python paths:
         # Never boost a replaced/superseded target by traversing forward along SUPERSEDES.
@@ -586,17 +624,8 @@ class CognitiveGraphEngine:
                 if not current_frontier:
                     break
 
-        relations = self.storage.get_relations(user_id=user_id)
-        adj: Dict[str, List[Tuple[str, float, float, str, bool]]] = {}
-        for r in relations:
-            rel_str = r.relation_type.value if hasattr(r.relation_type, "value") else str(r.relation_type)
-            adj.setdefault(r.source_id, []).append((r.target_id, r.weight, r.confidence, rel_str, False))
-            adj.setdefault(r.target_id, []).append((r.source_id, r.weight * 0.9, r.confidence, rel_str, True))
-
-        if G is not None:
-            _run_activation_step(lambda u: adj.get(u, []) if u in G else [])
-        else:
-            _run_activation_step(lambda u: adj.get(u, []))
+        adj = self._get_adj_cached(user_id)
+        _run_activation_step(lambda u: adj.get(u, []))
 
         for mem_id in set(activated_energy.keys()) | set(incoming_energy.keys()):
             energy = incoming_energy.get(mem_id, 0.0) if hop_map.get(mem_id, 0) == 0 else activated_energy.get(mem_id, 0.0)
