@@ -40,27 +40,29 @@ MemLite provides long-term memory for LLM agents and assistants using SQLite (FT
 
 ## Installation
 
-> **Note:** The `memlite` name on PyPI currently belongs to an unrelated `0.0.0` placeholder package. Install directly from GitHub until a dedicated PyPI package name is published.
+> **Note:** On PyPI, install **`memlite-ai`** (the bare `memlite` name currently belongs to an unrelated `0.0.0` placeholder package). The Python import remains `from memlite import Memory` and the CLI remains `memlite`.
 
 Install the base engine (SQLite + FTS5):
 ```bash
-pip install git+https://github.com/Ritiky23/memlite.git
+pip install memlite-ai
 ```
 
 Install with FastEmbed (ONNX runtime, zero PyTorch dependency):
 ```bash
-pip install "memlite[fastembed] @ git+https://github.com/Ritiky23/memlite.git"
+pip install "memlite-ai[fastembed]"
 ```
 
 Install with local PyTorch embeddings and FAISS:
 ```bash
-pip install "memlite[local] @ git+https://github.com/Ritiky23/memlite.git"
+pip install "memlite-ai[local]"
 ```
 
 Or install all dependencies:
 ```bash
-pip install "memlite[all] @ git+https://github.com/Ritiky23/memlite.git"
+pip install "memlite-ai[all]"
 ```
+
+> **Authority allowlist note:** Supersession protection requires the existing record to be explicitly marked `status="approved"`. Once marked `approved`, only another record explicitly marked `approved` can replace, archive, or demote it; missing, `"rejected"`, `"in review"`, `"withdrawn"`, `"on hold"`, `"proposed"`, or any unknown label is blocked automatically. Unmarked records can still be replaced by other unmarked records.
 
 ---
 

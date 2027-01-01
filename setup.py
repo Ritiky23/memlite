@@ -1,13 +1,22 @@
+from pathlib import Path
 from setuptools import setup, find_packages
 
+README = (Path(__file__).parent / "README.md").read_text(encoding="utf-8")
+
 setup(
-    name="memlite",
-    version="2.0.0",
-    description="MemLite — Local-first Memory Engine for AI Applications",
-    long_description=open("README.md", "r", encoding="utf-8").read() if open("README.md", "r", encoding="utf-8") else "",
+    name="memlite-ai",
+    version="2.5.6",
+    description="MemLite — Local-first, contract-first memory engine for AI coding agents",
+    long_description=README,
     long_description_content_type="text/markdown",
-    author="Ritik",
-    packages=find_packages(),
+    author="Ritik Yadav",
+    url="https://github.com/Ritiky23/memlite",
+    project_urls={
+        "Homepage": "https://memlite.dev",
+        "Repository": "https://github.com/Ritiky23/memlite",
+        "Benchmarks": "https://github.com/Ritiky23/memlite-bench",
+    },
+    packages=find_packages(exclude=["tests*", "memlite-extension*"]),
     install_requires=[
         "numpy>=1.20.0",
         "pydantic>=2.0",
@@ -28,7 +37,7 @@ setup(
             "sentence-transformers>=2.2.0",
             "fastembed>=0.2.0",
             "openai>=1.0.0",
-        ]
+        ],
     },
     entry_points={
         "console_scripts": [
