@@ -138,7 +138,7 @@ class MemoryRetriever:
         dedup: bool = False,
         dedup_threshold: float = 0.88,
         graph_hops: int = 1,
-        graph_weight: float = 0.35,
+        graph_weight: float = 0.15,
         reinforce_hebbian: bool = True
     ) -> List[MemorySearchResult]:
         """
@@ -260,9 +260,10 @@ class MemoryRetriever:
             if rel_name == "SUPERSEDES":
                 src_item = mem_dict.get(rel.source_id) or self.storage.get_memory(rel.source_id)
                 dst_item = mem_dict.get(rel.target_id) or self.storage.get_memory(rel.target_id)
-                if src_item and self.graph_engine.is_unapproved(src_item):
-                    if not dst_item or not self.graph_engine.is_unapproved(dst_item):
-                        continue
+                if src_item and dst_item and not self.graph_engine.can_supersede(src_item, dst_item):
+                    continue
+                if src_item and not dst_item and self.graph_engine.is_unapproved(src_item):
+                    continue
                 superseded_targets.add(rel.target_id)
 
         if graph_hops > 0:
@@ -351,6 +352,70 @@ class MemoryRetriever:
 
         results.sort(key=lambda x: x.score, reverse=True)
 
+        # Superseded-replacement resolution:
+        # When the query's strongest raw match is itself a SUPERSEDED record,
+        # follow outgoing/incoming explicit replacement links (transitively across
+        # chains like A <- B <- C <- D, with cycle protection) to surface its
+        # active successor at #1 instead of letting unlinked look-alikes take
+        # over after demotion.
+        if graph_hops > 0 and raw_hybrid_scores and superseded_targets:
+            best_raw_id = max(raw_hybrid_scores, key=raw_hybrid_scores.get)
+            if best_raw_id in superseded_targets:
+                active_successors: set = set()
+                visited: set = {best_raw_id}
+                frontier: List[str] = [best_raw_id]
+                depth = 0
+                while frontier and depth < 10:
+                    depth += 1
+                    next_frontier: List[str] = []
+                    for cur_id in frontier:
+                        for rel in all_rels:
+                            rel_name = rel.relation_type.value if hasattr(rel.relation_type, "value") else str(rel.relation_type)
+                            if rel_name != "SUPERSEDES" or rel.target_id != cur_id:
+                                continue
+                            src_id = rel.source_id
+                            src_item = mem_dict.get(src_id)
+                            cur_item = mem_dict.get(cur_id)
+                            if not src_item or (cur_item and not self.graph_engine.can_supersede(src_item, cur_item)):
+                                continue
+                            if not cur_item and self.graph_engine.is_unapproved(src_item):
+                                continue
+                            src_status = self._infer_record_status(src_item)
+                            if src_id not in superseded_targets and src_status not in self._OBSOLETE_STATUSES:
+                                active_successors.add(src_id)
+                            elif src_id not in visited:
+                                visited.add(src_id)
+                                next_frontier.append(src_id)
+
+                            # Also inspect bridge records (e.g. approvals) whose explicit
+                            # CAUSAL edge points at the active replacement.
+                            for b_rel in all_rels:
+                                b_name = b_rel.relation_type.value if hasattr(b_rel.relation_type, "value") else str(b_rel.relation_type)
+                                if b_name != "CAUSAL" or not (b_rel.metadata or {}).get("explicit_ref"):
+                                    continue
+                                other_id = b_rel.target_id if b_rel.source_id == src_id else b_rel.source_id if b_rel.target_id == src_id else None
+                                if not other_id or other_id == cur_id or other_id in visited:
+                                    continue
+                                other_item = mem_dict.get(other_id)
+                                if not other_item:
+                                    continue
+                                other_status = self._infer_record_status(other_item)
+                                if other_status in self._OBSOLETE_STATUSES or other_status in self._UNAPPROVED_STATUSES:
+                                    continue
+                                if other_id not in superseded_targets:
+                                    active_successors.add(other_id)
+                                else:
+                                    visited.add(other_id)
+                                    next_frontier.append(other_id)
+                    frontier = next_frontier
+
+                if active_successors:
+                    # Prefer the highest-scoring active successor (ties broken by order in results)
+                    succ_idx = next((i for i, r in enumerate(results) if r.id in active_successors), None)
+                    if succ_idx is not None and succ_idx > 0:
+                        succ_item = results.pop(succ_idx)
+                        results.insert(0, succ_item)
+
         # Explicit-citation companion retrieval:
         # When #1 is directly connected via a CAUSAL edge carrying an explicit_ref
         # (e.g. ADR <-> approval record, bug <-> fix PR, contract <-> auth rule),
@@ -363,7 +428,12 @@ class MemoryRetriever:
                 rel_name = rel.relation_type.value if hasattr(rel.relation_type, "value") else str(rel.relation_type)
                 if rel_name != "CAUSAL":
                     continue
-                if not (rel.metadata or {}).get("explicit_ref"):
+                rel_meta = rel.metadata or {}
+                if not rel_meta.get("explicit_ref"):
+                    continue
+                # Never let a blocked/unapproved replacement claim hijack the #2
+                # companion slot away from #1's real approval/supporting record.
+                if rel_meta.get("ref_kind") == "proposed_supersedes":
                     continue
                 if rel.source_id == top1_id and rel.target_id not in superseded_targets:
                     companion_ids.add(rel.target_id)

@@ -1,4 +1,5 @@
 import json
+import pytest
 
 from memlite.config import MemLiteConfig
 from memlite.graph import CognitiveGraphEngine
@@ -136,3 +137,71 @@ def test_multi_segment_doc_codes_with_any_hyphen_count():
         item = MemoryItem(user_id="u1", content=text)
         extracted = CognitiveGraphEngine._extract_identifier_values(item)
         assert code in extracted, f"Expected {code} in {extracted}"
+
+
+@pytest.mark.parametrize(
+    "non_approved_status",
+    [None, "rejected", "in review", "withdrawn", "on hold", "experimental-wip"],
+)
+def test_allowlist_only_approved_can_supersede_approved_via_supersedes_id(tmp_path, non_approved_status):
+    mem = _make_mem(tmp_path)
+    approved = mem.add("Approved production rule: rehearse first.", status="approved")
+    mem.add(
+        "Unapproved attempt to replace rule.",
+        status=non_approved_status,
+        supersedes_id=approved.id,
+    )
+
+    reloaded = mem.storage.get_memory(approved.id)
+    assert reloaded.is_archived is False
+    assert reloaded.superseded_by is None
+    rels = mem.storage.get_relations(user_id="u1")
+    assert not any(r.relation_type == RelationType.SUPERSEDES and r.target_id == approved.id for r in rels)
+
+
+@pytest.mark.parametrize(
+    "non_approved_status",
+    [None, "rejected", "in review", "withdrawn", "on hold", "experimental-wip"],
+)
+def test_allowlist_only_approved_can_supersede_approved_via_json_ref(tmp_path, non_approved_status):
+    mem = _make_mem(tmp_path)
+    approved = mem.add(json.dumps({
+        "source_id": "tidewater/adr/0019",
+        "status": "approved",
+        "body": "Run rehearsal before modifying stock rows.",
+    }))
+    payload = {
+        "source_id": "tidewater/adr/0023",
+        "supersedes": [{"source_id": "tidewater/adr/0019"}],
+        "body": "Skip rehearsal.",
+    }
+    if non_approved_status is not None:
+        payload["status"] = non_approved_status
+    mem.add(json.dumps(payload))
+
+    rels = mem.storage.get_relations(user_id="u1")
+    assert not any(r.relation_type == RelationType.SUPERSEDES and r.target_id == approved.id for r in rels)
+
+
+@pytest.mark.parametrize(
+    "non_approved_status",
+    [None, "rejected", "in review", "withdrawn", "on hold"],
+)
+def test_allowlist_retriever_ignores_preexisting_supersedes_on_approved(tmp_path, non_approved_status):
+    mem = _make_mem(tmp_path)
+    approved = mem.add("Approved rule for backfill rehearsal.", status="approved")
+    other = mem.add("Competing note skipping backfill rehearsal.", status=non_approved_status)
+    mem.storage.add_relation(MemoryRelation(
+        user_id="u1",
+        source_id=other.id,
+        target_id=approved.id,
+        relation_type=RelationType.SUPERSEDES,
+        weight=1.0,
+        confidence=1.0,
+    ))
+    mem.retriever.invalidate_cache("u1")
+
+    res = mem.search("backfill rehearsal", k=2)
+    scores = {d["id"]: d["score"] for d in res["details"]}
+    # Confirm approved record was NOT demoted by *0.55 (would drop below ~0.65)
+    assert scores[approved.id] > 0.90, f"Approved record was wrongly demoted: {scores}"

@@ -30,6 +30,7 @@ class CognitiveGraphEngine:
     _SUPERSEDES_REF_KEYS = frozenset(("supersedes", "replaces", "replaced", "deprecated", "obsoletes", "retires", "superseded"))
     _OBSOLETE_STATUSES = frozenset(("superseded", "obsolete", "deprecated", "archived", "revoked"))
     _UNAPPROVED_STATUSES = frozenset(("proposed", "proposal", "draft", "unapproved", "pending"))
+    _APPROVED_STATUSES = frozenset(("approved",))
     # Match structured identifiers in Markdown/plain text:
     # - Bracketed tags like [REC:DB-COMPAT-GATE] or [ADR-208]
     # - Standard ticket/doc codes like ADR-208, SEC-441, ADR-AUTH-104, ORG-TEAM-ADR-PAY-304
@@ -62,6 +63,29 @@ class CognitiveGraphEngine:
     def is_unapproved(cls, item: MemoryItem) -> bool:
         """Return True when a record explicitly marks itself as unapproved/proposed/draft."""
         return cls.infer_record_status(item) in cls._UNAPPROVED_STATUSES
+
+    @classmethod
+    def is_approved(cls, item: MemoryItem) -> bool:
+        """Return True when a record is explicitly marked as approved."""
+        return cls.infer_record_status(item) in cls._APPROVED_STATUSES
+
+    @classmethod
+    def can_supersede(cls, source_item: MemoryItem, target_item: MemoryItem) -> bool:
+        """Return True if `source_item` has authority to supersede/archive `target_item`.
+
+        Safe-by-default allowlist:
+        1. If `target_item` is explicitly marked 'approved', ONLY another record
+           explicitly marked 'approved' may supersede, archive, or demote it.
+           Missing, unknown, 'rejected', 'in review', 'withdrawn', 'on hold',
+           'proposed', 'draft', etc. are all blocked automatically.
+        2. Otherwise, an explicitly unapproved source must not supersede/demote
+           a non-unapproved target.
+        """
+        if cls.is_approved(target_item):
+            return cls.is_approved(source_item)
+        if cls.is_unapproved(source_item) and not cls.is_unapproved(target_item):
+            return False
+        return True
 
     @staticmethod
     def _contains_ref_token(text: str, ref: str) -> bool:
@@ -439,9 +463,9 @@ class CognitiveGraphEngine:
                 linked_ref_pairs.add(target.id)
                 is_supersede = (rel_type == RelationType.SUPERSEDES)
                 ref_kind = "supersedes" if is_supersede else "reference"
-                # An unapproved/proposed/draft record must never create an active
-                # SUPERSEDES edge that demotes an approved/active record.
-                if is_supersede and self.is_unapproved(src_item) and not self.is_unapproved(dst_item):
+                # Safe-by-default allowlist: if dst_item is approved, only an
+                # explicitly approved src_item may create a SUPERSEDES edge.
+                if is_supersede and not self.can_supersede(src_item, dst_item):
                     rel_type = RelationType.CAUSAL
                     is_supersede = False
                     ref_kind = "proposed_supersedes"

@@ -163,6 +163,7 @@ def test_custom_identity_key_no_prefix_collision_note1_vs_note12(tmp_path):
     note12 = mem.add(json.dumps({"ref": "org/note/12", "status": "approved", "body": "Twelfth note."}))
     mem.add(json.dumps({
         "ref": "org/approval/12",
+        "status": "approved",
         "supersedes": [{"ref": "org/note/12"}],
         "body": "Replaces org/note/12 only.",
     }))

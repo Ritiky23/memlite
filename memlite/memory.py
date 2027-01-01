@@ -351,9 +351,10 @@ class Memory:
         Avoids retiring valid sibling decisions on the same topic just because
         their embeddings cluster above 0.85 on smaller models like bge-small.
         """
-        # 0. An unapproved/proposed/draft record must never replace an active/approved
-        #    record — even with matching supersedes_id, identity_key, or high similarity.
-        if CognitiveGraphEngine.is_unapproved(new_item) and not CognitiveGraphEngine.is_unapproved(existing):
+        # 0. Safe-by-default allowlist: an approved record can ONLY be replaced
+        #    by another explicitly approved record; unapproved drafts cannot
+        #    replace active records either.
+        if not CognitiveGraphEngine.can_supersede(new_item, existing):
             return False
 
         # 1. Explicit caller directive
@@ -495,14 +496,13 @@ class Memory:
         if identity_key and identity_key not in effective_keys:
             effective_keys = [identity_key] + effective_keys
 
-        # Explicit supersedes_id contract is honored when the replacement is not an
-        # unapproved/proposed/draft record trying to archive an active/approved record.
+        # Explicit supersedes_id contract uses the safe-by-default allowlist:
+        # if the target is approved, only an explicitly approved replacement can archive it.
         explicit_supersedes = resolved_metadata.get("supersedes_id")
         if explicit_supersedes:
-            new_is_unapproved = self.retriever.graph_engine.is_unapproved(item)
             for existing in existing_candidates:
                 if existing.id == explicit_supersedes and existing.id != item.id:
-                    if new_is_unapproved and not self.retriever.graph_engine.is_unapproved(existing):
+                    if not self.retriever.graph_engine.can_supersede(item, existing):
                         # Record the proposed link non-destructively without archiving
                         # or demoting the existing approved/active record.
                         self.storage.add_relation(MemoryRelation(
@@ -515,7 +515,7 @@ class Memory:
                             metadata={"explicit_contract": True, "ref_kind": "proposed_supersedes"}
                         ))
                         logger.info(
-                            f"Skipped archiving '{existing.id}': replacement '{item.id}' is unapproved"
+                            f"Skipped archiving '{existing.id}': replacement '{item.id}' lacks authority"
                         )
                     else:
                         self.storage.supersede_memory(existing.id, item.id)
@@ -745,7 +745,7 @@ class Memory:
         dedup: bool = False,
         dedup_threshold: float = 0.88,
         graph_hops: int = 1,
-        graph_weight: float = 0.35,
+        graph_weight: float = 0.15,
         reinforce_hebbian: bool = True,
         abstain: Optional[bool] = None
     ) -> Dict[str, Any]:
@@ -802,7 +802,7 @@ class Memory:
         metadata_filters: Optional[Dict[str, Any]] = None,
         dedup: bool = False,
         graph_hops: int = 1,
-        graph_weight: float = 0.35,
+        graph_weight: float = 0.15,
         reinforce_hebbian: bool = True
     ) -> Dict[str, Any]:
         """Alias for search() method with cognitive graph options."""

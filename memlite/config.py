@@ -31,11 +31,13 @@ class MemLiteConfig(BaseModel):
     )
     
     # Retrieval & Search weights
+    # Balanced against bge-small's narrow cosine band under (sim + 1) / 2 so
+    # BM25 (0..1) and metadata priors don't overpower semantic similarity.
     hybrid_search: bool = True
-    keyword_weight: float = 0.3
-    similarity_weight: float = 0.5
-    importance_weight: float = 0.1
-    recency_weight: float = 0.1
+    keyword_weight: float = 0.08
+    similarity_weight: float = 0.82
+    importance_weight: float = 0.05
+    recency_weight: float = 0.05
 
     # Optional caller-supplied identity keys for update_existing deduplication/superseding
     # (e.g. ["ref", "ticket_id"]). Merged ahead of MemLite's built-in defaults.
