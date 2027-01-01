@@ -28,11 +28,40 @@ class CognitiveGraphEngine:
 
     _REF_IDENTITY_KEYS = ("source_id", "record_id", "decision_id", "doc_id", "adr_id", "id", "slug")
     _SUPERSEDES_REF_KEYS = frozenset(("supersedes", "replaces", "replaced", "deprecated", "obsoletes", "retires", "superseded"))
+    _OBSOLETE_STATUSES = frozenset(("superseded", "obsolete", "deprecated", "archived", "revoked"))
+    _UNAPPROVED_STATUSES = frozenset(("proposed", "proposal", "draft", "unapproved", "pending"))
     # Match structured identifiers in Markdown/plain text:
     # - Bracketed tags like [REC:DB-COMPAT-GATE] or [ADR-208]
-    # - Standard ticket/doc codes like ADR-208, SEC-441, RP-208, RFC-042
+    # - Standard ticket/doc codes like ADR-208, SEC-441, ADR-AUTH-104, ORG-TEAM-ADR-PAY-304
     _BRACKET_TAG_RE = re.compile(r"\[([A-Za-z][A-Za-z0-9_]*:[A-Za-z0-9_\-\/]{3,}|[A-Z]{2,}-\d{2,})\]")
-    _DOC_CODE_RE = re.compile(r"\b([A-Z]{2,8}-\d{2,6})\b")
+    _DOC_CODE_RE = re.compile(r"\b([A-Z]{2,8}(?:-[A-Z]{2,8})*-\d{2,6})\b")
+
+    @classmethod
+    def infer_record_status(cls, item: MemoryItem) -> str:
+        """Read explicit lifecycle status from metadata or top-level JSON contract fields."""
+        meta_status = (item.metadata or {}).get("status")
+        if meta_status is not None and str(meta_status).strip():
+            return str(meta_status).strip().lower()
+        raw = (item.content or "").strip()
+        if raw.startswith("{") and raw.endswith("}"):
+            try:
+                parsed = json.loads(raw)
+            except (ValueError, TypeError):
+                return "active"
+            if isinstance(parsed, dict):
+                for key in ("status", "state", "lifecycle_status", "approval_status"):
+                    val = parsed.get(key)
+                    if val is not None and str(val).strip():
+                        return str(val).strip().lower()
+                action_val = str(parsed.get("action") or "").strip().lower()
+                if action_val in cls._OBSOLETE_STATUSES or action_val in cls._UNAPPROVED_STATUSES:
+                    return action_val
+        return "active"
+
+    @classmethod
+    def is_unapproved(cls, item: MemoryItem) -> bool:
+        """Return True when a record explicitly marks itself as unapproved/proposed/draft."""
+        return cls.infer_record_status(item) in cls._UNAPPROVED_STATUSES
 
     @staticmethod
     def _contains_ref_token(text: str, ref: str) -> bool:
@@ -71,9 +100,153 @@ class CognitiveGraphEngine:
         return RelationType.CAUSAL
 
     @classmethod
-    def _extract_identifier_values(cls, item: MemoryItem) -> List[str]:
+    def _extract_record_revision(cls, item: MemoryItem) -> Optional[str]:
+        """Extract optional revision identifier from metadata or top-level JSON."""
+        meta_rev = (item.metadata or {}).get("revision")
+        if meta_rev is not None and str(meta_rev).strip():
+            return str(meta_rev).strip()
+        raw = (item.content or "").strip()
+        if raw.startswith("{") and raw.endswith("}"):
+            try:
+                parsed = json.loads(raw)
+            except (ValueError, TypeError):
+                return None
+            if isinstance(parsed, dict):
+                val = parsed.get("revision")
+                if val is not None and str(val).strip():
+                    return str(val).strip()
+        return None
+
+    @classmethod
+    def _extract_explicit_content_hash(cls, item: MemoryItem) -> Optional[str]:
+        """Return explicit content_sha256 declared on metadata or top-level JSON, else None."""
+        meta_hash = (item.metadata or {}).get("content_sha256")
+        if meta_hash is not None and str(meta_hash).strip():
+            return str(meta_hash).strip().lower()
+        raw = (item.content or "").strip()
+        if raw.startswith("{") and raw.endswith("}"):
+            try:
+                parsed = json.loads(raw)
+            except (ValueError, TypeError):
+                return None
+            if isinstance(parsed, dict):
+                explicit_hash = parsed.get("content_sha256")
+                if explicit_hash is not None and str(explicit_hash).strip():
+                    return str(explicit_hash).strip().lower()
+        return None
+
+    @classmethod
+    def _collect_structured_ref_occurrences(
+        cls,
+        citing_text: str,
+        ref: str,
+        identity_keys: Optional[List[str]] = None,
+    ) -> List[Tuple[bool, Optional[str], Optional[str]]]:
+        """Collect all structured JSON occurrences referencing `ref`.
+
+        Returns a list of (in_supersedes, revision, content_sha256) tuples so
+        a single JSON record can both approve `doc/x` r2 (CAUSAL) and supersede
+        `doc/x` r1 (SUPERSEDES) without conflating the two revisions.
+        """
+        raw = (citing_text or "").strip()
+        if not (raw.startswith("{") and raw.endswith("}")):
+            return []
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError):
+            return []
+
+        keys = set(cls._REF_IDENTITY_KEYS)
+        if identity_keys:
+            keys.update(k for k in identity_keys if k)
+
+        occurrences: List[Tuple[bool, Optional[str], Optional[str]]] = []
+
+        def _walk(node: Any, in_supersedes: bool = False) -> None:
+            if isinstance(node, list):
+                for el in node:
+                    _walk(el, in_supersedes)
+                return
+            if isinstance(node, dict):
+                has_matching_ref = any(
+                    isinstance(node.get(k), str) and node.get(k).strip() == ref
+                    for k in keys
+                )
+                if has_matching_ref:
+                    req_rev = node.get("revision")
+                    req_hash = node.get("content_sha256")
+                    rev_s = str(req_rev).strip() if req_rev is not None and str(req_rev).strip() else None
+                    hash_s = str(req_hash).strip().lower() if req_hash is not None and str(req_hash).strip() else None
+                    occurrences.append((in_supersedes, rev_s, hash_s))
+                for k, v in node.items():
+                    next_flag = in_supersedes or (str(k).strip().lower() in cls._SUPERSEDES_REF_KEYS)
+                    _walk(v, next_flag)
+            elif isinstance(node, str) and in_supersedes and cls._contains_ref_token(node, ref):
+                occurrences.append((True, None, None))
+
+        _walk(parsed, False)
+        return occurrences
+
+    @classmethod
+    def _resolve_structured_ref_relation(
+        cls,
+        citing_item: MemoryItem,
+        target_item: MemoryItem,
+        ref: str,
+        identity_keys: Optional[List[str]] = None,
+    ) -> Tuple[bool, Optional[RelationType]]:
+        """Evaluate structured JSON reference occurrences against `target_item`.
+
+        Returns (should_link, relation_type_override).
+        - If no structured occurrences exist, returns (True, None) so callers
+          fall back to standard text/JSON classification.
+        - If structured occurrences exist with revision/hash constraints, only
+          matches satisfying all declared constraints are eligible; an active
+          (non-supersedes) match wins over a supersedes match.
+        """
+        occurrences = cls._collect_structured_ref_occurrences(
+            citing_item.content or "", ref, identity_keys=identity_keys
+        )
+        if not occurrences:
+            return True, None
+
+        target_rev = cls._extract_record_revision(target_item)
+        target_hash = cls._extract_explicit_content_hash(target_item)
+
+        matched_active = False
+        matched_supersede = False
+        for in_sup, req_rev, req_hash in occurrences:
+            if req_rev is not None and target_rev != req_rev:
+                continue
+            if req_hash is not None and target_hash is not None and target_hash != req_hash:
+                continue
+            if in_sup:
+                matched_supersede = True
+            else:
+                matched_active = True
+
+        if not matched_active and not matched_supersede:
+            return False, None
+        if matched_active:
+            return True, RelationType.CAUSAL
+        return True, RelationType.SUPERSEDES
+
+    @classmethod
+    def _extract_identifier_values(
+        cls,
+        item: MemoryItem,
+        identity_keys: Optional[List[str]] = None
+    ) -> List[str]:
         """Extract specific identifier strings (e.g. 'org/adr/0019', 'RFC-042') for cross-reference linking."""
         values: List[str] = []
+        keys: List[str] = []
+        if identity_keys:
+            for k in identity_keys:
+                if k and k not in keys:
+                    keys.append(k)
+        for k in cls._REF_IDENTITY_KEYS:
+            if k not in keys:
+                keys.append(k)
 
         def _maybe_add(val) -> None:
             if val is None:
@@ -86,7 +259,7 @@ class CognitiveGraphEngine:
                 values.append(s)
 
         meta = item.metadata or {}
-        for k in cls._REF_IDENTITY_KEYS:
+        for k in keys:
             _maybe_add(meta.get(k))
 
         text = (item.content or "").strip()
@@ -96,7 +269,7 @@ class CognitiveGraphEngine:
             except (ValueError, TypeError):
                 parsed = None
             if isinstance(parsed, dict):
-                for k in cls._REF_IDENTITY_KEYS:
+                for k in keys:
                     _maybe_add(parsed.get(k))
         else:
             # Extract structural IDs from Markdown/plain-text headers and doc codes
@@ -113,7 +286,8 @@ class CognitiveGraphEngine:
         new_item: MemoryItem,
         existing_memories: List[MemoryItem],
         sim_calc_fn=None,
-        similarity_threshold: float = 0.78
+        similarity_threshold: float = 0.78,
+        identity_keys: Optional[List[str]] = None
     ) -> List[MemoryRelation]:
         """
         Automatically forge cognitive edges between a new memory and existing memories:
@@ -227,7 +401,7 @@ class CognitiveGraphEngine:
         #    When one record verbatim cites another record's identifier
         #    (e.g. an approval record citing an ADR/RFC/PR ID), connect them with
         #    a typed edge: SUPERSEDES for replacement branches, CAUSAL for active refs.
-        new_ids = self._extract_identifier_values(new_item)
+        new_ids = self._extract_identifier_values(new_item, identity_keys=identity_keys)
         new_text = new_item.content or ""
         linked_ref_pairs: Set[str] = set()
         for target in existing_active:
@@ -235,11 +409,13 @@ class CognitiveGraphEngine:
             matched_ref: Optional[str] = None
             rel_type = RelationType.CAUSAL
             edge_src, edge_dst = new_item.id, target.id
-            for ref in self._extract_identifier_values(target):
+            src_item, dst_item = new_item, target
+            for ref in self._extract_identifier_values(target, identity_keys=identity_keys):
                 if self._contains_ref_token(new_text, ref):
                     matched_ref = ref
                     rel_type = self._classify_id_reference(new_text, ref)
                     edge_src, edge_dst = new_item.id, target.id
+                    src_item, dst_item = new_item, target
                     break
             if not matched_ref:
                 for ref in new_ids:
@@ -247,10 +423,28 @@ class CognitiveGraphEngine:
                         matched_ref = ref
                         rel_type = self._classify_id_reference(target_text, ref)
                         edge_src, edge_dst = target.id, new_item.id
+                        src_item, dst_item = target, new_item
                         break
             if matched_ref and target.id not in linked_ref_pairs:
+                # Enforce optional revision & content_sha256 binding and resolve
+                # active vs supersedes edges per structured occurrence (so one record
+                # can approve `doc/x r2` and supersede `doc/x r1` accurately).
+                should_link, resolved_rel = self._resolve_structured_ref_relation(
+                    src_item, dst_item, matched_ref, identity_keys=identity_keys
+                )
+                if not should_link:
+                    continue
+                if resolved_rel is not None:
+                    rel_type = resolved_rel
                 linked_ref_pairs.add(target.id)
                 is_supersede = (rel_type == RelationType.SUPERSEDES)
+                ref_kind = "supersedes" if is_supersede else "reference"
+                # An unapproved/proposed/draft record must never create an active
+                # SUPERSEDES edge that demotes an approved/active record.
+                if is_supersede and self.is_unapproved(src_item) and not self.is_unapproved(dst_item):
+                    rel_type = RelationType.CAUSAL
+                    is_supersede = False
+                    ref_kind = "proposed_supersedes"
                 new_relations.append(MemoryRelation(
                     id=str(uuid.uuid4()),
                     user_id=new_item.user_id,
@@ -262,7 +456,7 @@ class CognitiveGraphEngine:
                     created_at=now,
                     last_activated_at=now,
                     activation_count=1,
-                    metadata={"explicit_ref": matched_ref, "ref_kind": "supersedes" if is_supersede else "reference"}
+                    metadata={"explicit_ref": matched_ref, "ref_kind": ref_kind}
                 ))
 
         # Batch persist the newly created relations

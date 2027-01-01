@@ -80,6 +80,8 @@ class SearchResponse(BaseModel):
     memories: List[str]
     confidence: float
     details: List[MemorySearchResult] = Field(default_factory=list)
+    abstained: bool = False
+    abstain_reason: Optional[str] = None
 
 class MemoryGraphData(BaseModel):
     nodes: List[Dict[str, Any]]

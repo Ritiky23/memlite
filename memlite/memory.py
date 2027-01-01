@@ -23,6 +23,7 @@ from memlite.embeddings import get_embedder
 from memlite.retriever import MemoryRetriever
 from memlite.extractor import EntityAnchorExtractor
 from memlite.classifier import SemanticPrototypeClassifier
+from memlite.graph import CognitiveGraphEngine
 
 logger = logging.getLogger("memlite")
 
@@ -350,6 +351,11 @@ class Memory:
         Avoids retiring valid sibling decisions on the same topic just because
         their embeddings cluster above 0.85 on smaller models like bge-small.
         """
+        # 0. An unapproved/proposed/draft record must never replace an active/approved
+        #    record — even with matching supersedes_id, identity_key, or high similarity.
+        if CognitiveGraphEngine.is_unapproved(new_item) and not CognitiveGraphEngine.is_unapproved(existing):
+            return False
+
         # 1. Explicit caller directive
         if (new_item.metadata or {}).get("supersedes_id") == existing.id:
             return True
@@ -485,32 +491,61 @@ class Memory:
         )
 
         existing_candidates = self.storage.get_all_memories(user_id=resolved_user_id, include_archived=False)
+        effective_keys: List[str] = list(self.config.identity_keys or [])
+        if identity_key and identity_key not in effective_keys:
+            effective_keys = [identity_key] + effective_keys
 
-        # Explicit supersedes_id contract is always honored, even when update_existing=False.
+        # Explicit supersedes_id contract is honored when the replacement is not an
+        # unapproved/proposed/draft record trying to archive an active/approved record.
         explicit_supersedes = resolved_metadata.get("supersedes_id")
         if explicit_supersedes:
+            new_is_unapproved = self.retriever.graph_engine.is_unapproved(item)
             for existing in existing_candidates:
                 if existing.id == explicit_supersedes and existing.id != item.id:
-                    self.storage.supersede_memory(existing.id, item.id)
-                    self.storage.add_relation(MemoryRelation(
-                        user_id=resolved_user_id,
-                        source_id=item.id,
-                        target_id=existing.id,
-                        relation_type=RelationType.SUPERSEDES,
-                        weight=1.0,
-                        confidence=1.0,
-                        metadata={"explicit_contract": True}
-                    ))
-                    logger.info(f"Explicitly superseded memory '{existing.id}' with '{item.id}'")
+                    if new_is_unapproved and not self.retriever.graph_engine.is_unapproved(existing):
+                        # Record the proposed link non-destructively without archiving
+                        # or demoting the existing approved/active record.
+                        self.storage.add_relation(MemoryRelation(
+                            user_id=resolved_user_id,
+                            source_id=item.id,
+                            target_id=existing.id,
+                            relation_type=RelationType.CAUSAL,
+                            weight=0.5,
+                            confidence=1.0,
+                            metadata={"explicit_contract": True, "ref_kind": "proposed_supersedes"}
+                        ))
+                        logger.info(
+                            f"Skipped archiving '{existing.id}': replacement '{item.id}' is unapproved"
+                        )
+                    else:
+                        self.storage.supersede_memory(existing.id, item.id)
+                        self.storage.add_relation(MemoryRelation(
+                            user_id=resolved_user_id,
+                            source_id=item.id,
+                            target_id=existing.id,
+                            relation_type=RelationType.SUPERSEDES,
+                            weight=1.0,
+                            confidence=1.0,
+                            metadata={"explicit_contract": True}
+                        ))
+                        logger.info(f"Explicitly superseded memory '{existing.id}' with '{item.id}'")
 
         # Contradiction / Supersede detection if enabled
         if update_existing:
-            effective_keys: List[str] = list(self.config.identity_keys or [])
-            if identity_key:
-                effective_keys = [identity_key] + effective_keys
+            new_stripped = (item.content or "").strip()
             for existing in existing_candidates:
                 if existing.id == item.id or existing.id == explicit_supersedes:
                     continue
+                # True idempotency: if the same identity key already exists with
+                # identical content (ignoring outer whitespace) and scope, return it
+                # without creating a duplicate active record or extra graph edges.
+                new_rec_id = self._extract_record_identity(item, identity_keys=effective_keys or None)
+                old_rec_id = self._extract_record_identity(existing, identity_keys=effective_keys or None)
+                if new_rec_id is not None and old_rec_id == new_rec_id:
+                    new_scope = str((item.metadata or {}).get("scope") or "").strip().lower()
+                    old_scope = str((existing.metadata or {}).get("scope") or "").strip().lower()
+                    if (new_scope == old_scope or not (new_scope and old_scope)) and (existing.content or "").strip() == new_stripped:
+                        return existing
                 sim = 0.0
                 if embedding is not None and existing.embedding is not None:
                     sim = self.retriever._cosine_similarity(embedding, existing.embedding)
@@ -530,12 +565,13 @@ class Memory:
         
         self.storage.add_memory(item)
 
-        # Forge cognitive edges (SIMILAR, ENTITY, PRECEDES)
+        # Forge cognitive edges (SIMILAR, ENTITY, PRECEDES, explicit ID cross-refs)
         try:
             self.retriever.graph_engine.auto_link_new_memory(
                 new_item=item,
                 existing_memories=existing_candidates,
-                sim_calc_fn=self.retriever._cosine_similarity
+                sim_calc_fn=self.retriever._cosine_similarity,
+                identity_keys=effective_keys or None
             )
         except Exception as e:
             logger.debug(f"Auto-linking memory failed: {e}")
@@ -611,18 +647,92 @@ class Memory:
 
         # Auto-link batch memories against each other and existing memories
         existing = self.storage.get_all_memories(user_id=resolved_user_id, include_archived=False)
+        batch_identity_keys = list(self.config.identity_keys or []) or None
         for m_item in memory_items:
             try:
                 self.retriever.graph_engine.auto_link_new_memory(
                     new_item=m_item,
                     existing_memories=existing,
-                    sim_calc_fn=self.retriever._cosine_similarity
+                    sim_calc_fn=self.retriever._cosine_similarity,
+                    identity_keys=batch_identity_keys
                 )
             except Exception:
                 pass
 
         self.retriever.invalidate_cache(resolved_user_id)
         return memory_items
+
+    _ABSTAIN_STOPWORDS = frozenset({
+        "a", "an", "and", "are", "as", "at", "be", "before", "after", "by",
+        "can", "did", "do", "does", "for", "from", "had", "has", "have",
+        "how", "in", "is", "it", "its", "many", "may", "must", "not", "of",
+        "on", "only", "or", "our", "per", "should", "that", "the", "this",
+        "to", "use", "used", "uses", "we", "what", "when", "where", "which",
+        "who", "will", "with", "would", "you", "your",
+    })
+
+    @classmethod
+    def _extract_query_terms(cls, query: str) -> Tuple[List[str], List[str]]:
+        """Return (content_terms, identifier_terms) from a query string."""
+        raw_tokens = re.findall(r"[A-Za-z0-9_./:-]+", query)
+        content_terms: List[str] = []
+        id_terms: List[str] = []
+        for tok in raw_tokens:
+            cleaned = tok.strip(".,;:!?()[]{}\"'").lower()
+            if not cleaned or len(cleaned) < 2:
+                continue
+            if cleaned in cls._ABSTAIN_STOPWORDS:
+                continue
+            content_terms.append(cleaned)
+            # Treat tokens with identifier punctuation or mixed letters+digits as exact IDs
+            has_alpha = any(c.isalpha() for c in cleaned)
+            has_digit = any(c.isdigit() for c in cleaned)
+            if (has_alpha and has_digit) or any(ch in cleaned for ch in ("_", "/", ":")):
+                id_terms.append(cleaned)
+        # Deduplicate preserving order
+        return list(dict.fromkeys(content_terms)), list(dict.fromkeys(id_terms))
+
+    def _should_abstain(self, query: str, results: List[MemorySearchResult]) -> Tuple[bool, Optional[str]]:
+        """
+        Decide whether retrieval results are too weak to answer `query`.
+
+        Uses raw un-normalized cosine similarity (`res.similarity`) and real
+        query-term coverage rather than pool-relative `res.score`, so unrelated
+        queries don't slip through with inflated 0.9+ scores.
+        """
+        if not results:
+            return False, None
+
+        min_sim = self.config.get_abstain_min_similarity()
+        if min_sim <= 0.0:
+            return False, None
+
+        max_raw_sim = max(float(r.similarity or 0.0) for r in results)
+        if max_raw_sim >= min_sim:
+            return False, None
+
+        content_terms, id_terms = self._extract_query_terms(query)
+        if not content_terms:
+            return True, "no_relevant_memory"
+
+        # Check top retrieved results (not just #1, since graph companion could sit at #1)
+        combined_text = " ".join((r.content or "").lower() for r in results[:2])
+
+        # Exact identifier/symbol match bypasses the raw semantic floor
+        for id_tok in id_terms:
+            if id_tok in combined_text:
+                return False, None
+
+        # Meaningful lexical coverage bypasses the floor for short/exact keyword lookups
+        matched = sum(
+            1 for term in content_terms
+            if re.search(rf"(?<![a-z0-9_]){re.escape(term)}(?![a-z0-9_])", combined_text)
+        )
+        coverage = matched / len(content_terms)
+        if coverage >= self.config.abstain_min_keyword_coverage:
+            return False, None
+
+        return True, "low_relevance"
 
     def search(
         self,
@@ -636,7 +746,8 @@ class Memory:
         dedup_threshold: float = 0.88,
         graph_hops: int = 1,
         graph_weight: float = 0.35,
-        reinforce_hebbian: bool = True
+        reinforce_hebbian: bool = True,
+        abstain: Optional[bool] = None
     ) -> Dict[str, Any]:
         """
         Search for relevant memories with hybrid keyword + vector retrieval + cognitive spreading activation.
@@ -655,14 +766,29 @@ class Memory:
             graph_weight=graph_weight,
             reinforce_hebbian=reinforce_hebbian
         )
-        
+
+        use_abstention = self.config.abstention_enabled if abstain is None else abstain
+        if use_abstention and results:
+            should_abstain, reason = self._should_abstain(query, results)
+            if should_abstain:
+                response = SearchResponse(
+                    memories=[],
+                    confidence=0.0,
+                    details=[],
+                    abstained=True,
+                    abstain_reason=reason,
+                )
+                return response.model_dump()
+
         memories = [res.content for res in results]
         confidence = float(round(results[0].score, 2)) if results else 0.0
-        
+
         response = SearchResponse(
             memories=memories,
             confidence=confidence,
-            details=results
+            details=results,
+            abstained=False,
+            abstain_reason=None,
         )
         return response.model_dump()
 

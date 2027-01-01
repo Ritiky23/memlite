@@ -48,6 +48,31 @@ class MemLiteConfig(BaseModel):
     reranker_model: str = Field(
         default_factory=lambda: os.environ.get("MEMLITE_RERANKER_MODEL", "BAAI/bge-reranker-base")
     )
+
+    # Honest abstention gate (opt-in by default): refuse to return unrelated
+    # memories when raw (un-normalized) semantic similarity and lexical coverage
+    # are both weak. Opt-in because single-vector cosine bands overlap between
+    # heavy paraphrases and same-domain traps (see memlite-bench).
+    abstention_enabled: bool = Field(
+        default_factory=lambda: os.environ.get("MEMLITE_ABSTENTION_ENABLED", "0").lower() in ("1", "true", "yes")
+    )
+    # Optional explicit raw cosine similarity floor override. When None, a
+    # conservative model-aware default is selected in get_abstain_min_similarity().
+    abstain_min_similarity: Optional[float] = None
+    abstain_min_keyword_coverage: float = 0.5
+
+    def get_abstain_min_similarity(self) -> float:
+        """Return the raw cosine similarity threshold for abstention."""
+        if self.abstain_min_similarity is not None:
+            return float(self.abstain_min_similarity)
+        model_l = (self.embedding_model or "").lower()
+        if "bge-small" in model_l or "bge-base" in model_l or "bge-large" in model_l:
+            return 0.62
+        if "minilm" in model_l or "text-embedding-3" in model_l:
+            return 0.40
+        if "nomic-embed" in model_l:
+            return 0.50
+        return 0.0
     
     # Forgetting & decay parameters
     # Default decay_rate per day (0.005 = ~0.5% per day)

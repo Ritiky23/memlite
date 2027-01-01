@@ -222,14 +222,9 @@ class MemoryRetriever:
         w_rec = self.config.recency_weight
         total_weight = w_sim + w_kw + w_imp + w_rec or 1.0
 
-        # Pool-relative vector normalization prevents bge-small's narrow
-        # cosine band (e.g. 0.60-0.90) from being compressed into 0.80-0.95
-        # while BM25 spans 0.0-1.0.
-        vec_values = [vector_sim_map.get(m.id, 0.0) for m in candidate_memories]
-        vec_min = min(vec_values) if vec_values else 0.0
-        vec_max = max(vec_values) if vec_values else 0.0
-        vec_span = vec_max - vec_min
-
+        # Smooth absolute cosine mapping preserves relative proximity for terse
+        # companion records (e.g. approval records) without amplifying small
+        # look-alike noise gaps across a narrow pool.
         raw_hybrid_scores: Dict[str, float] = {}
         for item in candidate_memories:
             vec_sim = vector_sim_map.get(item.id, 0.0)
@@ -239,10 +234,7 @@ class MemoryRetriever:
             time_diff = (now - item.last_accessed).total_seconds() / 86400.0
             recency = float(np.exp(-decay_rate * max(0.0, time_diff)))
             importance = item.importance
-            if vec_span > 1e-6:
-                norm_vec_sim = float(np.clip((vec_sim - vec_min) / vec_span, 0.0, 1.0))
-            else:
-                norm_vec_sim = float(np.clip((vec_sim + 1.0) / 2.0, 0.0, 1.0))
+            norm_vec_sim = float(np.clip((vec_sim + 1.0) / 2.0, 0.0, 1.0))
 
             hybrid_score = (
                 w_sim * norm_vec_sim
@@ -266,6 +258,11 @@ class MemoryRetriever:
         for rel in all_rels:
             rel_name = rel.relation_type.value if hasattr(rel.relation_type, "value") else str(rel.relation_type)
             if rel_name == "SUPERSEDES":
+                src_item = mem_dict.get(rel.source_id) or self.storage.get_memory(rel.source_id)
+                dst_item = mem_dict.get(rel.target_id) or self.storage.get_memory(rel.target_id)
+                if src_item and self.graph_engine.is_unapproved(src_item):
+                    if not dst_item or not self.graph_engine.is_unapproved(dst_item):
+                        continue
                 superseded_targets.add(rel.target_id)
 
         if graph_hops > 0:
