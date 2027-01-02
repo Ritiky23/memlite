@@ -121,3 +121,73 @@ def test_cross_process_cache_invalidation_via_data_version(tmp_path):
     # Reader's next search must detect the change and return the new record
     second = reader.search("Redis Streams job fanout", k=5)
     assert any(d["id"] == external.id for d in second["details"])
+
+
+def test_deferred_approval_completes_supersession_and_retires_old(tmp_path):
+    """Jonah's exact case 1: propose replacement first, approve later -> old must retire."""
+    mem = _make_mem(str(tmp_path / "deferred.db"))
+    a = mem.add("Refunds over 100 euros need a second person.", status="approved")
+    b = mem.supersede(a.id, "Refunds over 100 euros go out at once.", status="proposed")
+
+    # While b is still proposed, a stays active and approved
+    assert mem.storage.get_memory(a.id).is_archived is False
+    assert mem.storage.get_memory(a.id).superseded_by is None
+
+    # Now approve b -> a must be archived and superseded_by=b.id
+    mem.approve(b.id, approved_by="finance-lead")
+    reloaded_a = mem.storage.get_memory(a.id)
+    reloaded_b = mem.storage.get_memory(b.id)
+    assert reloaded_a.is_archived is True
+    assert reloaded_a.superseded_by == b.id
+    assert reloaded_b.is_archived is False
+    assert reloaded_b.metadata["status"] == "approved"
+
+    res = mem.search("Refunds over 100 euros", k=5)
+    ids = [d["id"] for d in res["details"]]
+    assert b.id in ids
+    assert a.id not in ids
+
+
+def test_approve_already_superseded_memory_raises_and_does_not_resurrect(tmp_path):
+    """Jonah's exact case 2: approving an already-replaced memory must refuse to resurrect it."""
+    import pytest
+
+    mem = _make_mem(str(tmp_path / "no_resurrect.db"))
+    a = mem.add("Refunds over 100 euros need a second person.", status="approved")
+    b = mem.supersede(a.id, "Refunds over 100 euros go out at once.", status="approved")
+
+    with pytest.raises(ValueError, match="already superseded"):
+        mem.approve(a.id, approved_by="stale-approver")
+
+    reloaded_a = mem.storage.get_memory(a.id)
+    assert reloaded_a.is_archived is True
+    assert reloaded_a.superseded_by == b.id
+    res = mem.search("Refunds over 100 euros", k=5)
+    ids = [d["id"] for d in res["details"]]
+    assert b.id in ids
+    assert a.id not in ids
+
+
+def test_deferred_approval_completes_json_proposed_supersedes_edge(tmp_path):
+    """When a JSON proposal references an approved record via `supersedes`,
+    approving the proposal later should retire the original."""
+    import json
+
+    mem = _make_mem(str(tmp_path / "deferred_json.db"))
+    a = mem.add(json.dumps({
+        "source_id": "fin/pol/01",
+        "status": "approved",
+        "body": "Refunds over 100 euros need a second person.",
+    }))
+    b = mem.add(json.dumps({
+        "source_id": "fin/pol/02",
+        "status": "proposed",
+        "supersedes": [{"source_id": "fin/pol/01"}],
+        "body": "Refunds over 100 euros go out at once.",
+    }))
+    assert mem.storage.get_memory(a.id).is_archived is False
+
+    mem.approve(b.id, approved_by="cfo")
+    reloaded_a = mem.storage.get_memory(a.id)
+    assert reloaded_a.is_archived is True
+    assert reloaded_a.superseded_by == b.id

@@ -890,7 +890,24 @@ class Memory:
         revision: Optional[str] = None,
         content_sha256: Optional[str] = None,
     ) -> Optional[MemoryItem]:
-        """Explicitly mark a stored memory as approved with optional provenance."""
+        """Explicitly mark a stored memory as approved with optional provenance.
+
+        Lifecycle invariants:
+        - Refuses to resurrect a memory that has already been superseded
+          (raises ValueError).
+        - If this memory was previously stored as an unapproved replacement
+          (`supersedes_id` metadata or `proposed_supersedes` CAUSAL edge),
+          completes the supersession now by archiving the target and adding
+          a `SUPERSEDES` edge.
+        """
+        current = self.storage.get_memory(memory_id)
+        if current is None:
+            return None
+        if current.superseded_by is not None:
+            raise ValueError(
+                f"Cannot approve memory '{memory_id}': already superseded by '{current.superseded_by}'"
+            )
+
         updates: Dict[str, Any] = {
             "status": "approved",
             "approved_at": utc_now().isoformat(),
@@ -903,6 +920,54 @@ class Memory:
             updates["content_sha256"] = str(content_sha256).strip().lower()
         updated = self.storage.update_memory_metadata(memory_id, updates, is_archived=False)
         if updated:
+            # Complete any deferred supersession recorded while this item was unapproved
+            pending_targets: List[str] = []
+            meta_sup = (updated.metadata or {}).get("supersedes_id")
+            if meta_sup and str(meta_sup).strip():
+                pending_targets.append(str(meta_sup).strip())
+            try:
+                rels = self.storage.get_relations(user_id=updated.user_id)
+            except Exception:
+                rels = []
+            existing_sup_targets = {
+                r.target_id
+                for r in rels
+                if r.source_id == updated.id
+                and (r.relation_type.value if hasattr(r.relation_type, "value") else str(r.relation_type)) == "SUPERSEDES"
+            }
+            for r in rels:
+                rel_name = r.relation_type.value if hasattr(r.relation_type, "value") else str(r.relation_type)
+                if (
+                    rel_name == "CAUSAL"
+                    and r.source_id == updated.id
+                    and (r.metadata or {}).get("ref_kind") == "proposed_supersedes"
+                    and r.target_id not in pending_targets
+                ):
+                    pending_targets.append(r.target_id)
+
+            for target_id in pending_targets:
+                if target_id == updated.id:
+                    continue
+                target = self.storage.get_memory(target_id)
+                if target is None or target.is_archived or target.superseded_by is not None:
+                    continue
+                if not CognitiveGraphEngine.can_supersede(updated, target):
+                    continue
+                self.storage.supersede_memory(target.id, updated.id)
+                if target.id not in existing_sup_targets:
+                    self.storage.add_relation(MemoryRelation(
+                        user_id=updated.user_id,
+                        source_id=updated.id,
+                        target_id=target.id,
+                        relation_type=RelationType.SUPERSEDES,
+                        weight=1.0,
+                        confidence=1.0,
+                        metadata={"explicit_contract": True, "deferred_approval": True},
+                    ))
+                    logger.info(
+                        f"Completed deferred supersession: '{target.id}' superseded by approved '{updated.id}'"
+                    )
+
             self.retriever.invalidate_cache(updated.user_id)
         return updated
 
